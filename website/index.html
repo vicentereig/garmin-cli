@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>garmin-cli — Your Garmin data, ready to explore.</title>
+  <meta name="description" content="Compare nights of sleep, save a ride as GPX and keep your activities in local Parquet files with an unofficial Garmin Connect client.">
+  <link rel="canonical" href="https://oss.vicente.services/garmin-cli/">
+  <meta property="og:url" content="https://oss.vicente.services/garmin-cli/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="garmin-cli — Your Garmin data, ready to explore.">
+  <meta property="og:description" content="Compare nights of sleep, save a ride as GPX and keep your activities in local Parquet files with an unofficial Garmin Connect client.">
+  <meta property="og:image" content="https://oss.vicente.services/garmin-cli/social.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="garmin-cli by Vicente Reig. A bright blue sports watch above a folded trail map.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="garmin-cli — Your Garmin data, ready to explore.">
+  <meta name="twitter:description" content="Compare nights of sleep, save a ride as GPX and keep your activities in local Parquet files with an unofficial Garmin Connect client.">
+  <meta name="twitter:image" content="https://oss.vicente.services/garmin-cli/social.png">
+  <meta name="twitter:image:alt" content="garmin-cli by Vicente Reig. A bright blue sports watch above a folded trail map.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23003650' d='M7 7h6L6 25H0z'/%3E%3Cpath fill='%23008bb3' d='M16 7h6l-7 18H9z'/%3E%3Cpath fill='%2300cef7' d='M25 7h6l-7 18h-6z'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/space-grotesk-latin-700.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="demo.js"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#demo">Skip to the demo</a>
+  <header class="masthead">
+    <a class="author" href="https://vicente.services/"><span aria-hidden="true"></span>Vicente Reig</a>
+    <span>Independent software</span>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="product">
+      <div>
+        <h1 id="product">garmin-cli</h1>
+        <p class="subtitle">Your Garmin data, ready to explore.</p>
+        <p class="summary">An unofficial Garmin Connect client for your terminal. Compare sleep across trips, save a favorite ride as GPX or keep a local copy of your training history.</p>
+        <div class="command install"><code>brew install vicentereig/tap/garmin</code></div>
+        <nav class="links" aria-label="Field guide">
+          <a href="#start">Quick start ↓</a>
+          <a href="https://github.com/vicentereig/garmin-cli">GitHub ↗</a>
+          <a href="https://github.com/vicentereig/garmin-cli#installation">Other install methods ↗</a>
+        </nav>
+      </div>
+      <img src="art.png" width="1254" height="1254" fetchpriority="high" alt="A cyan watch with a terminal prompt on its face floats above a folded mountain trail map.">
+    </section>
+
+    <section class="chapter" id="demo" aria-labelledby="questions">
+      <div class="heading">
+        <h2 id="questions">A few questions for your data.</h2>
+        <span class="label sample">Fictional sample data</span>
+      </div>
+      <div role="tablist" aria-label="Questions" hidden>
+        <button role="tab" id="sleep-tab" aria-controls="sleep" aria-selected="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15a9 9 0 0 1-11-12 9.5 9.5 0 1 0 11 12Z"/><path d="M17 2v8m-4-4h8"/></svg>
+          How have I been sleeping?
+        </button>
+        <button role="tab" id="steps-tab" aria-controls="steps" aria-selected="false" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16C-1 5 10 2 9 15Zm1 3 5-1q1 6-5 3Zm11-9C12-1 24 0 21 11Zm0 3 5 1q-2 6-5 2Z"/></svg>
+          How much have I moved lately?
+        </button>
+        <button role="tab" id="ride-tab" aria-controls="ride" aria-selected="false" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m1 19 9-16 5 9 3-5 5 12Zm5-9 4 2 3-3m2 3-2 4"/></svg>
+          What have I been up to?
+        </button>
+      </div>
+      <noscript>Enable JavaScript to explore the charts and copy commands.</noscript>
+      <div class="spread" role="tabpanel" id="sleep" aria-labelledby="sleep-tab" tabindex="0">
+        <div class="result">
+          <p class="label">June 23–29 · Sleep per night</p>
+          <h3>7h 25m on average</h3>
+          <p>Saturday was the longest night at 8h 45m.</p>
+          <div class="bars" aria-hidden="true"></div>
+        </div>
+        <div class="terminal">
+          <div class="command"><code>garmin health sleep --days 7</code></div>
+          <div class="readout"></div>
+        </div>
+      </div>
+      <div class="spread" role="tabpanel" id="steps" aria-labelledby="steps-tab" tabindex="0" hidden>
+        <div class="result">
+          <p class="label">June 23–29 · Steps per day</p>
+          <h3>68,600 steps in a week</h3>
+          <p>Friday led the way with 15,400 steps.</p>
+          <div class="bars" aria-hidden="true"></div>
+        </div>
+        <div class="terminal">
+          <div class="command"><code>garmin health steps --days 7</code></div>
+          <div class="readout"></div>
+        </div>
+      </div>
+      <div class="spread" role="tabpanel" id="ride" aria-labelledby="ride-tab" tabindex="0" hidden>
+        <div class="result">
+          <p class="label">June 25–29 · Three outings</p>
+          <h3>Bring home the route you explored.</h3>
+          <div class="outings">
+            <span>Wed · Run <b>5.20 km</b></span>
+            <span>Fri · Walk <b>9.30 km</b></span>
+            <span>Sun · Ride <b>32.40 km</b></span>
+          </div>
+          <svg class="map" viewBox="0 0 420 150" aria-hidden="true">
+            <defs>
+              <path id="hill" d="M-50 13Q10-40 74 5T176 18Q254-13 238 28T153 47Q121 44 87 85T-48 114Z"/>
+              <path id="track" d="M60 106 71 95 92 92 95 80 114 66 138 61 149 46 167 45 178 31 189 27 201 37 226 32 240 50 269 56 280 69 294 66 312 77 342 61 363 74 352 88 336 87 321 102 295 102 266 116 238 96 205 105 190 93 178 104 135 100 117 115 85 120 60 106"/>
+            </defs>
+            <g fill="none" stroke="#82bbb8">
+              <g id="contours">
+                <use href="#hill"/><use href="#hill" transform="translate(-8 -4) scale(.93)"/>
+                <use href="#hill" transform="translate(-14 -10) scale(.86)"/>
+                <use href="#hill" transform="translate(-23 -13) scale(.8)"/>
+                <use href="#hill" transform="translate(-32 -19) scale(.75)"/>
+              </g>
+              <use href="#contours" transform="translate(420 150) rotate(180)"/>
+              <path d="M320 -8Q227 21 217 62T90 160" stroke="#7ee0ee" stroke-width="8"/>
+            </g>
+            <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+              <use href="#track" stroke="var(--cyan)" stroke-width="8"/>
+              <use class="trail" href="#track" stroke="currentColor" stroke-width="3" stroke-dasharray="2 6"/>
+            </g>
+            <circle cx="60" cy="106" r="6" fill="var(--paper)" stroke="currentColor" stroke-width="3"/>
+            <text x="34" y="136">Start / finish</text>
+            <text x="265" y="27">Sunday ride</text>
+          </svg>
+          <p>To save your own GPX file, replace <code>4242</code> with the ride ID from your list. HR is average heart rate in beats per minute.</p>
+        </div>
+        <div class="terminal">
+          <div class="command"><code>garmin activities list --limit 3</code></div>
+          <div class="readout"></div>
+          <pre>Showing 3 activities</pre>
+          <div class="command"><code>garmin activities download 4242 --type gpx --output weekend-ride.gpx</code></div>
+          <pre>Downloading activity 4242 as GPX...
+Saved to: weekend-ride.gpx
+Size: 386214 bytes</pre>
+        </div>
+      </div>
+      <p class="note">The charts illustrate the sample terminal output. Run the commands after <a href="#start">signing in</a> to see your own numbers.</p>
+    </section>
+
+    <section class="chapter columns" id="start">
+      <header>
+        <h2>Quick start</h2>
+        <p>Install with <a href="#product">Homebrew</a> on macOS or Linux, or <a href="https://github.com/vicentereig/garmin-cli/releases">download a binary</a>.</p>
+      </header>
+      <div class="guide">
+        <div class="command"><code>garmin auth login</code></div>
+        <p>Enter your Garmin Connect email and password in the terminal, then the verification code if prompted. For a <a href="https://github.com/vicentereig/garmin-cli#region-selection-china--international">mainland China account</a>, use <code>garmin --domain cn auth login</code> instead.</p>
+        <div class="command"><code>garmin health summary</code></div>
+        <p>Check today’s steps and resting heart rate. Add <code>--date YYYY-MM-DD</code> to look back at a particular day.</p>
+      </div>
+    </section>
+
+    <section class="chapter" id="commands">
+      <div class="columns">
+        <header>
+          <h2>Common commands</h2>
+          <p><a href="https://github.com/vicentereig/garmin-cli#health-commands">Health reference ↗</a> &nbsp; <a href="https://github.com/vicentereig/garmin-cli#activity-commands">Activities ↗</a></p>
+        </header>
+        <div class="reference">
+          <div class="command"><span>Check your session</span><code>garmin auth status</code></div>
+          <div class="command"><span>Review a week of stress</span><code>garmin health stress --days 7</code></div>
+          <div class="command"><span>See your personal records</span><code>garmin health personal-records</code></div>
+          <div class="command"><span>Find paired devices</span><code>garmin devices list</code></div>
+        </div>
+      </div>
+      <div class="heading">
+        <h3>How did your training load change over two weeks?</h3>
+        <span class="label sample">Fictional sample data</span>
+      </div>
+      <div class="spread" id="training">
+        <div class="result">
+          <p>Acute load rose from 160 to 288. Chronic load climbed more slowly, from 200 to 240.</p>
+          <div class="legend"><span>Acute</span><span>Chronic</span></div>
+          <svg viewBox="0 0 420 160" class="loads" aria-hidden="true"></svg>
+          <label for="day">Explore a day</label>
+          <input id="day" type="range" min="0" max="13" value="13">
+          <output for="day"></output>
+        </div>
+        <div class="terminal">
+          <div class="command"><code>garmin health training-status --days 14</code></div>
+          <div class="readout"></div>
+        </div>
+      </div>
+      <p class="note">Garmin reports the training status. The most recent day appears first in the terminal.</p>
+    </section>
+
+    <section class="chapter" id="sync">
+      <div class="heading">
+        <h2>Local sync</h2>
+        <span class="label sample">Fictional sample data</span>
+      </div>
+      <div class="spread">
+        <div class="result">
+          <h3>Keep a local copy of a month of adventures.</h3>
+          <p>June’s 12 activities fit into five weekly Parquet files. Eight days had GPS tracks, each with a separate file of track points.</p>
+          <div class="calendar" role="group" aria-label="June 2025 activity files"></div>
+          <p class="key"><b>Activity</b> <b>Activity with GPS</b></p>
+          <p>Pick a highlighted day to find its files in <code>./garmin-demo</code>.</p>
+          <output id="files"></output>
+        </div>
+        <div class="terminal">
+          <div class="command"><code>garmin sync run --activities --from 2025-06-01 --to 2025-06-30 --storage ./garmin-demo</code></div>
+          <pre>Using storage: ./garmin-demo
+Planning sync...
+Profile: sample
+Mode: Latest
+Range: 2025-06-01 -> 2025-06-30
+Queued tasks: activities 1, gpx 0, health 0, performance 0
+Planning complete.
+Act 1/1 | GPX 8/8 | Health 0/0 | Perf 0/0 | elapsed 8s
+
+Sync complete: Completed: 9, Failed: 0, Rate limited: 0</pre>
+          <div class="command"><code>garmin sync status --storage ./garmin-demo</code></div>
+          <pre>Storage: ./garmin-demo
+Profile: sample
+
+Parquet files:
+  Activity partitions:       5
+  Health partitions:         0
+  Performance partitions:    0
+  Track point partitions:    8
+
+Sync tasks:
+  Pending:        0
+  In progress:    0
+  Failed:         0
+  Completed:      9</pre>
+        </div>
+      </div>
+      <p class="note">Run both commands with the same storage folder. Read about <a href="https://github.com/vicentereig/garmin-cli#sync-commands">sync options</a> or <a href="https://github.com/vicentereig/garmin-cli#querying-with-duckdb">query the files with DuckDB</a>.</p>
+    </section>
+  </main>
+
+  <footer>
+    <p>After ten transatlantic flights, I used garmin-cli to see <a href="https://vicente.services/blog/2025/12/14/when-ai-replaces-dashboards/">how long recovery took ↗</a></p>
+    <div class="links">
+      <a href="https://github.com/vicentereig/garmin-cli">Source ↗</a>
+      <a href="https://github.com/vicentereig/garmin-cli/releases">Releases ↗</a>
+      <a href="https://github.com/vicentereig/garmin-cli/issues">Issues ↗</a>
+      <a href="#top">Back to top ↑</a>
+    </div>
+    <p class="note">MIT license · Built with Rust · Independent of Garmin.</p>
+  </footer>
+  <div class="sr-only" role="status"></div>
+</body>
+</html>
