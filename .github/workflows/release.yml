@@ -11,9 +11,10 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
+  TAG: ${{ inputs.tag || github.ref_name }}
   RELEASE_REF: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
 jobs:
@@ -21,16 +22,21 @@ jobs:
     name: Run tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Validate release tag
+        run: '[[ "$TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]'
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_REF }}
       - uses: dtolnay/rust-toolchain@stable
       - name: Cargo test
-        run: cargo test --locked
+        run: |
+          test -s "docs/releases/$TAG.md"
+          test "v$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="garmin-cli").version')" = "$TAG"
+          cargo test --locked
 
   build-macos:
     name: Build macOS (${{ matrix.arch }})
-    runs-on: macos-14
+    runs-on: macos-latest
     needs: tests
     strategy:
       matrix:
@@ -41,7 +47,7 @@ jobs:
           - arch: arm64
             target: aarch64-apple-darwin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_REF }}
       - uses: dtolnay/rust-toolchain@stable
@@ -53,10 +59,8 @@ jobs:
       - name: Package
         run: |
           BINARY="garmin-darwin-${{ matrix.arch }}"
-          cp target/${{ matrix.target }}/release/garmin "dist/${BINARY}" 2>/dev/null || {
-            mkdir -p dist
-            cp target/${{ matrix.target }}/release/garmin "dist/${BINARY}"
-          }
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/garmin "dist/${BINARY}"
           chmod +x "dist/${BINARY}"
           tar -C dist -czf "dist/${BINARY}.tar.gz" "${BINARY}"
           rm "dist/${BINARY}"
@@ -66,59 +70,50 @@ jobs:
         run: |
           tar -xzf dist/garmin-darwin-arm64.tar.gz -C dist
           ./dist/garmin-darwin-arm64 --help >/dev/null
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-${{ matrix.arch }}
-          path: dist/*
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
 
   build-linux:
     name: Build Linux (${{ matrix.arch }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     needs: tests
     strategy:
       matrix:
-        arch: [amd64, arm64]
         include:
           - arch: amd64
-            target: x86_64-unknown-linux-gnu
-            use_cross: false
+            runner: ubuntu-24.04
           - arch: arm64
-            target: aarch64-unknown-linux-gnu
-            use_cross: true
+            runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_REF }}
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - name: Install cross
-        if: matrix.use_cross
-        run: cargo install cross --git https://github.com/cross-rs/cross
-      - name: Build (native)
-        if: "!matrix.use_cross"
-        run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Build (cross)
-        if: matrix.use_cross
-        run: cross build --release --locked --target ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked
       - name: Package
         run: |
           mkdir -p dist
           BINARY="garmin-linux-${{ matrix.arch }}"
-          cp target/${{ matrix.target }}/release/garmin "dist/${BINARY}"
+          cp target/release/garmin "dist/${BINARY}"
           chmod +x "dist/${BINARY}"
           tar -C dist -czf "dist/${BINARY}.tar.gz" "${BINARY}"
           rm "dist/${BINARY}"
           (cd dist && sha256sum "${BINARY}.tar.gz" > "${BINARY}.tar.gz.sha256")
-      - name: Smoke test (amd64 only)
-        if: matrix.arch == 'amd64'
+      - name: Check packaged CLI
         run: |
-          tar -xzf dist/garmin-linux-amd64.tar.gz -C dist
-          ./dist/garmin-linux-amd64 --help >/dev/null
-      - uses: actions/upload-artifact@v4
+          tar -xzf dist/garmin-linux-${{ matrix.arch }}.tar.gz -C dist
+          ./dist/garmin-linux-${{ matrix.arch }} workouts --help >/dev/null
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.arch }}
-          path: dist/*
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
 
   publish-crate:
     name: Publish to crates.io
@@ -126,7 +121,7 @@ jobs:
     needs: tests
     if: ${{ github.event_name == 'push' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_REF }}
       - uses: dtolnay/rust-toolchain@stable
@@ -141,32 +136,32 @@ jobs:
     needs:
       - build-macos
       - build-linux
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
         with:
-          path: artifacts
-      - name: Prepare release files
+          ref: ${{ env.RELEASE_REF }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-files
+          merge-multiple: true
+      - name: Verify release archives
+        working-directory: release-files
         run: |
-          mkdir -p release-files
-          find artifacts -type f -name '*.tar.gz' -exec mv {} release-files/ \;
-          find artifacts -type f -name '*.sha256' -exec cat {} \; > release-files/checksums.txt
-      - name: Resolve tag
-        id: tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-          fi
+          cat garmin-{darwin,linux}-{amd64,arm64}.tar.gz.sha256 > checksums.txt
+          sha256sum --strict -c checksums.txt
       - name: Create GitHub Release
-        if: steps.tag.outputs.value != ''
         uses: softprops/action-gh-release@v2
         with:
+          body_path: docs/releases/${{ env.TAG }}.md
+          fail_on_unmatched_files: true
           files: |
             release-files/*.tar.gz
             release-files/*.sha256
             release-files/checksums.txt
-          tag_name: ${{ steps.tag.outputs.value }}
+          tag_name: ${{ env.TAG }}
 
   update-homebrew:
     name: Update Homebrew formula
@@ -176,42 +171,25 @@ jobs:
       HOMEBREW_TAP_REPOSITORY: ${{ vars.HOMEBREW_TAP_REPOSITORY || 'vicentereig/homebrew-tap' }}
       HOMEBREW_FORMULA_NAME: garmin
     steps:
-      - name: Resolve tag
-        id: tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-          fi
       - name: Check tap token
-        id: tap-token
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          if [ -n "$HOMEBREW_TAP_TOKEN" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "HOMEBREW_TAP_TOKEN not configured; skipping Homebrew update."
-          fi
+          : "${HOMEBREW_TAP_TOKEN:?Configure HOMEBREW_TAP_TOKEN to update Homebrew}"
       - name: Checkout tap repository
-        if: steps.tap-token.outputs.present == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.HOMEBREW_TAP_REPOSITORY }}
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: homebrew-tap
       - name: Update formula
-        if: steps.tap-token.outputs.present == 'true'
         run: |
           set -euo pipefail
-          TAG="${{ steps.tag.outputs.value }}"
           VERSION="${TAG#v}"
           BASE_URL="https://github.com/vicentereig/garmin-cli/releases/download/${TAG}"
           FORMULA_DIR="homebrew-tap/Formula"
           FORMULA="${FORMULA_DIR}/${HOMEBREW_FORMULA_NAME}.rb"
-          CHECKSUMS=$(curl -fsSL "${BASE_URL}/checksums.txt")
+          CHECKSUMS=$(curl --retry 5 --retry-all-errors -fsSL "${BASE_URL}/checksums.txt")
 
           DARWIN_AMD64=$(echo "$CHECKSUMS" | awk '/garmin-darwin-amd64\.tar\.gz$/ {print $1}')
           DARWIN_ARM64=$(echo "$CHECKSUMS" | awk '/garmin-darwin-arm64\.tar\.gz$/ {print $1}')
@@ -224,7 +202,7 @@ jobs:
             "$LINUX_AMD64" \
             "$LINUX_ARM64"
           do
-            if [ -z "$checksum" ]; then
+            if ! [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]; then
               echo "Missing checksum in checksums.txt"
               exit 1
             fi
@@ -282,12 +260,11 @@ jobs:
           end
           EOF
       - name: Commit and push
-        if: steps.tap-token.outputs.present == 'true'
         working-directory: homebrew-tap
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add "Formula/${HOMEBREW_FORMULA_NAME}.rb"
-          git diff --staged --quiet || git commit -m "Update garmin to ${{ steps.tag.outputs.value }}"
+          git diff --staged --quiet || git commit -m "Update garmin to $TAG"
           git push
