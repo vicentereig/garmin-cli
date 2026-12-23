@@ -167,8 +167,8 @@ impl StreamProgress {
     pub fn is_complete(&self) -> bool {
         let total = self.total.load(Ordering::Relaxed);
         let completed = self.completed.load(Ordering::Relaxed);
-        let failed = self.failed.load(Ordering::Relaxed);
-        total > 0 && (completed + failed) >= total
+        // A failed attempt can still be retried from the persistent queue.
+        total > 0 && completed >= total
     }
 
     /// Get total count
@@ -685,6 +685,14 @@ mod tests {
             progress.complete_one();
         }
         assert_eq!(progress.percent(), 50);
+        for _ in 0..50 {
+            progress.fail_one();
+        }
+        assert!(!progress.is_complete());
+        for _ in 0..50 {
+            progress.complete_one();
+        }
+        assert!(progress.is_complete());
     }
 
     #[test]

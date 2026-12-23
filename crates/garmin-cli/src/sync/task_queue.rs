@@ -143,7 +143,8 @@ impl TaskQueue {
 
     /// Recover tasks that were in progress (crashed)
     pub fn recover_in_progress(&self) -> Result<u32> {
-        self.sync_db.recover_in_progress_tasks()
+        self.sync_db
+            .recover_claims(Some(self.profile_id), self.pipeline)
     }
 
     /// Get count of pending tasks

@@ -31,10 +31,10 @@ pub use progress::{PlanningStep, SharedProgress, SyncProgress};
 pub use rate_limiter::{RateLimiter, SharedRateLimiter};
 pub use task_queue::{SharedTaskQueue, TaskQueue};
 
-fn pipeline_filter(mode: progress::SyncMode) -> Option<SyncPipeline> {
+fn pipeline_for(mode: progress::SyncMode) -> SyncPipeline {
     match mode {
-        progress::SyncMode::Latest => Some(SyncPipeline::Frontier),
-        progress::SyncMode::Backfill => Some(SyncPipeline::Backfill),
+        progress::SyncMode::Latest => SyncPipeline::Frontier,
+        progress::SyncMode::Backfill => SyncPipeline::Backfill,
     }
 }
 
@@ -430,53 +430,35 @@ impl SyncEngine {
         progress.set_planning_step(PlanningStep::FetchingProfile);
         let display_name = self.get_display_name().await?;
         progress.set_profile(&display_name);
-        self.queue.set_pipeline(pipeline_filter(opts.mode));
+        let pipeline = pipeline_for(opts.mode);
+        self.queue.set_pipeline(Some(pipeline));
 
-        // Recover any crashed tasks
-        let _recovered = self.queue.recover_in_progress()?;
-
-        // Plan phase
-        if self.queue.pending_count()? == 0 {
+        let recovered = self.queue.recover_in_progress()?;
+        if self.queue.pending_count()? > 0 {
+            println!("Resuming saved tasks.");
+        } else {
             self.plan_sync_with_progress(opts, &progress).await?;
         }
-
-        // Mark planning complete
         progress.finish_planning();
 
-        // Count tasks by type for progress tracking
-        self.count_tasks_for_progress(&progress)?;
-
-        // Set date ranges based on sync mode
-        let today = Utc::now().date_naive();
-        let to_date = opts.to_date.unwrap_or(today);
-
-        match opts.mode {
-            progress::SyncMode::Latest => {
-                // Latest mode: sync from last sync date (or 7 days ago) to today
-                let from_date = opts.from_date.unwrap_or_else(|| today - Duration::days(7));
-                progress.set_latest_range(&from_date.to_string(), &to_date.to_string());
-                progress.set_date_range(&from_date.to_string(), &to_date.to_string());
-            }
-            progress::SyncMode::Backfill => {
-                // Backfill mode: sync from oldest activity backwards
-                let oldest = progress
-                    .get_oldest_activity_date()
-                    .unwrap_or_else(|| (today - Duration::days(365)).to_string());
-                let from_date = opts
-                    .from_date
-                    .map(|d| d.to_string())
-                    .unwrap_or(oldest.clone());
-                progress.set_backfill_range(&from_date, &oldest);
-                progress.set_date_range(&oldest, &from_date);
-            }
+        let initial = self
+            .storage
+            .sync_db
+            .queue_summary(self.profile_id, pipeline)?;
+        Self::count_tasks_for_progress(&progress, initial.by_type);
+        print_sync_overview(&progress);
+        println!("{initial}");
+        if recovered > 0 {
+            println!("Recovered {recovered} expired claims.");
         }
 
-        print_sync_overview(&progress);
-        println!("Planning complete.");
+        if opts.dry_run {
+            println!("Dry run mode - tasks will not be executed");
+            return Ok(SyncStats::default());
+        }
 
-        let stats_result = if opts.dry_run {
-            println!("Dry run mode - no changes will be made");
-            Ok(SyncStats::default())
+        let mut stats = if initial.ready == 0 {
+            SyncStats::default()
         } else {
             let reporter_progress = progress.clone();
             let reporter_handle = tokio::spawn(async move {
@@ -488,72 +470,60 @@ impl SyncEngine {
                 .await;
             progress.request_shutdown();
             let _ = reporter_handle.await;
-            result
+            result?
         };
-
-        let stats = stats_result?;
+        stats.recovered = recovered;
         print_sync_errors(&progress);
 
-        // Update sync state after successful completion
-        if !opts.dry_run && stats.completed > 0 {
-            self.update_sync_state_after_completion(opts, today).await?;
-        }
+        // A worker can run out of eligible tasks while a different process owns
+        // a claim or a retry is delayed. Only a drained queue is complete.
+        let db = &self.storage.sync_db;
+        let remaining = db.finish_if_drained(self.profile_id, pipeline, || {
+            if stats.completed == 0 {
+                return Ok(());
+            }
 
-        if !opts.dry_run {
-            println!("\nSync complete: {}", stats);
+            // The new command's flags and dates may differ from the saved plan.
+            match pipeline {
+                SyncPipeline::Backfill => {
+                    let (activities, gpx, health, performance) = initial.by_type;
+                    for (data_type, queued) in [
+                        ("activities", activities + gpx),
+                        ("health", health),
+                        ("performance", performance),
+                    ] {
+                        if queued > 0 {
+                            db.mark_backfill_complete(self.profile_id, data_type)?;
+                        }
+                    }
+                }
+                SyncPipeline::Frontier => {
+                    for (data_type, end) in [
+                        ("activities", initial.activity_end),
+                        ("health", initial.health_end),
+                    ] {
+                        let Some(end) = end else { continue };
+                        let previous = db.get_sync_state(self.profile_id, data_type)?;
+                        if previous.and_then(|s| s.last_sync_date) < Some(end) {
+                            db.update_sync_state(&crate::db::models::SyncState {
+                                profile_id: self.profile_id,
+                                data_type: data_type.to_owned(),
+                                last_sync_date: Some(end),
+                                last_activity_id: None,
+                            })?;
+                        }
+                    }
+                }
+            }
+            db.update_profile_sync_time(self.profile_id)
+        })?;
+        if remaining.outstanding() > 0 {
+            return Err(GarminError::Other(format!(
+                "Sync incomplete. This run: {stats}\n{remaining}\nCheck 'garmin sync status' and rerun the same sync when work is eligible."
+            )));
         }
+        println!("\nSync complete: {}", stats);
         Ok(stats)
-    }
-
-    /// Update sync state after successful sync completion
-    async fn update_sync_state_after_completion(
-        &self,
-        opts: &SyncOptions,
-        today: NaiveDate,
-    ) -> Result<()> {
-        use crate::db::models::SyncState;
-
-        match opts.mode {
-            progress::SyncMode::Latest => {
-                // Update last_sync_date to today
-                if opts.sync_activities {
-                    let state = SyncState {
-                        profile_id: self.profile_id,
-                        data_type: "activities".to_string(),
-                        last_sync_date: Some(today),
-                        last_activity_id: None,
-                    };
-                    self.storage.sync_db.update_sync_state(&state)?;
-                }
-                if opts.sync_health {
-                    let state = SyncState {
-                        profile_id: self.profile_id,
-                        data_type: "health".to_string(),
-                        last_sync_date: Some(today),
-                        last_activity_id: None,
-                    };
-                    self.storage.sync_db.update_sync_state(&state)?;
-                }
-            }
-            progress::SyncMode::Backfill => {
-                // Check if backfill is complete (all tasks done)
-                let pending = self.queue.pending_count()?;
-                if pending == 0 {
-                    // Mark backfill as complete
-                    self.storage
-                        .sync_db
-                        .mark_backfill_complete(self.profile_id, "activities")?;
-                    self.storage
-                        .sync_db
-                        .mark_backfill_complete(self.profile_id, "health")?;
-                    self.storage
-                        .sync_db
-                        .mark_backfill_complete(self.profile_id, "performance")?;
-                }
-            }
-        }
-
-        Ok(())
     }
 
     /// Run sync with progress tracking using parallel producer/consumer pipeline
@@ -579,7 +549,7 @@ impl SyncEngine {
         let queue = SharedTaskQueue::new(TaskQueue::new(
             SyncDb::open(self.storage.base_path().join("sync.db"))?,
             self.profile_id,
-            pipeline_filter(opts.mode),
+            Some(pipeline_for(opts.mode)),
         ));
 
         self.run_parallel_with_resources(
@@ -587,7 +557,7 @@ impl SyncEngine {
             progress,
             queue,
             rate_limiter,
-            pipeline_filter(opts.mode),
+            Some(pipeline_for(opts.mode)),
         )
         .await
     }
@@ -671,11 +641,6 @@ impl SyncEngine {
         // Cleanup old completed tasks
         queue.cleanup(7).await?;
 
-        // Update profile sync time
-        self.storage
-            .sync_db
-            .update_profile_sync_time(self.profile_id)?;
-
         // Extract final stats
         let final_stats = stats.lock().await;
         Ok(SyncStats {
@@ -688,28 +653,20 @@ impl SyncEngine {
 
     /// Count pending tasks by type and update progress
     ///
-    /// Sets initial totals based on actual tasks in queue.
-    /// GPX totals are updated dynamically as activities are discovered.
-    fn count_tasks_for_progress(&self, progress: &SyncProgress) -> Result<()> {
-        // Count actual tasks by type from the queue
-        let (activities, gpx, health, performance) = self.queue.count_by_type()?;
+    /// Sets initial totals based on actual tasks in the active queue. Activity
+    /// page and GPX totals are updated dynamically as more tasks are discovered.
+    fn count_tasks_for_progress(progress: &SyncProgress, counts: (u32, u32, u32, u32)) {
+        let (activities, gpx, health, performance) = counts;
 
-        // Activities and GPX totals are set during planning from API discovery
-        // or restored from actual queue counts when resuming an interrupted sync.
-        if progress.activities.get_total() == 0 {
-            progress.activities.set_total(activities.max(1)); // At least 1 for pagination
-            progress.activities.set_dynamic(true);
-        }
-        if progress.gpx.get_total() == 0 {
-            progress.gpx.set_total(gpx);
-            progress.gpx.set_dynamic(true); // Will be discovered during sync
-        }
+        // Override any planning estimates so progress remains task-based:
+        // completed task count / discovered task count.
+        progress.activities.set_total(activities);
+        progress.activities.set_dynamic(true);
+        progress.gpx.set_total(gpx);
+        progress.gpx.set_dynamic(true);
 
-        // Health and performance totals come from date range calculation
         progress.health.set_total(health);
         progress.performance.set_total(performance);
-
-        Ok(())
     }
 
     /// Plan sync tasks with progress tracking.
@@ -779,8 +736,8 @@ impl SyncEngine {
         progress: &SyncProgress,
         today: NaiveDate,
     ) -> Result<()> {
-        // Find oldest activity date (this also gives us total count)
-        let (oldest_date, total_activities, estimated_gps) =
+        // Find oldest activity date.
+        let (oldest_date, _total_activities, _estimated_gps) =
             self.find_oldest_activity_date(Some(progress)).await?;
 
         // Get or initialize backfill frontier
@@ -818,7 +775,8 @@ impl SyncEngine {
         progress.set_backfill_range(&frontier_date.to_string(), &oldest_date.to_string());
         progress.set_oldest_activity_date(&oldest_date.to_string());
 
-        // Plan activity sync with known totals
+        // Plan the first activity page. More pages and GPX downloads are
+        // enqueued dynamically as activity pages are processed.
         if opts.sync_activities && !activities_complete {
             progress.set_planning_step(PlanningStep::PlanningActivities);
             self.plan_activities_sync(
@@ -826,10 +784,6 @@ impl SyncEngine {
                 Some(activity_from),
                 Some(activity_to),
             )?;
-            if total_activities > 0 {
-                progress.activities.set_total(total_activities);
-                progress.gpx.set_total(estimated_gps);
-            }
         }
 
         if opts.sync_health {
@@ -1034,14 +988,14 @@ impl SyncEngine {
 fn print_sync_overview(progress: &SyncProgress) {
     println!("Profile: {}", progress.get_profile());
     println!("Mode: {}", progress.get_sync_mode());
-    println!("Range: {}", progress.get_date_range());
     println!(
-        "Queued tasks: activities {}, gpx {}, health {}, performance {}",
+        "Outstanding at start: activity pages {}, gpx {}, health {}, performance {}",
         progress.activities.get_total(),
         progress.gpx.get_total(),
         progress.health.get_total(),
         progress.performance.get_total()
     );
+    println!("Progress shows tasks completed this run / outstanding at start plus discoveries.");
 }
 
 fn print_sync_errors(progress: &SyncProgress) {
@@ -1128,7 +1082,7 @@ impl Default for SyncOptions {
 }
 
 /// Statistics from sync operation
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct SyncStats {
     /// Tasks recovered from previous run
     pub recovered: u32,
@@ -1385,6 +1339,9 @@ async fn producer_loop(
             if should_skip {
                 if let Err(e) = queue.mark_completed(task_id, claim_attempt).await {
                     eprintln!("Failed to mark task completed: {}", e);
+                    context.in_flight.fetch_sub(1, Ordering::Relaxed);
+                    context.progress.clear_worker("P", id);
+                    continue;
                 }
                 complete_progress_for_task(&task, &context.progress);
                 {
@@ -2603,12 +2560,56 @@ mod tests {
             .unwrap();
 
         let progress = SyncProgress::new();
-        engine.count_tasks_for_progress(&progress).unwrap();
+        progress.activities.set_total(1219);
+        progress.gpx.set_total(975);
+
+        let summary = engine
+            .storage
+            .sync_db
+            .queue_summary(engine.profile_id, SyncPipeline::Backfill)
+            .unwrap();
+        SyncEngine::count_tasks_for_progress(&progress, summary.by_type);
 
         assert_eq!(progress.activities.get_total(), 1);
         assert_eq!(progress.gpx.get_total(), 2);
         assert_eq!(progress.health.get_total(), 1);
         assert_eq!(progress.performance.get_total(), 1);
+    }
+
+    #[test]
+    fn test_count_tasks_for_progress_does_not_seed_missing_activity_work() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(temp_dir.path().to_path_buf()).unwrap();
+        let engine = SyncEngine::with_storage(
+            storage,
+            GarminClient::new_with_base_url("http://localhost"),
+            test_token(),
+        )
+        .unwrap();
+
+        engine
+            .queue
+            .push(SyncTask::new(
+                engine.profile_id,
+                SyncPipeline::Backfill,
+                SyncTaskType::DailyHealth {
+                    date: NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
+                },
+            ))
+            .unwrap();
+
+        let progress = SyncProgress::new();
+        let summary = engine
+            .storage
+            .sync_db
+            .queue_summary(engine.profile_id, SyncPipeline::Backfill)
+            .unwrap();
+        SyncEngine::count_tasks_for_progress(&progress, summary.by_type);
+
+        assert_eq!(progress.activities.get_total(), 0);
+        assert_eq!(progress.gpx.get_total(), 0);
+        assert_eq!(progress.health.get_total(), 1);
+        assert_eq!(progress.performance.get_total(), 0);
     }
 
     #[test]

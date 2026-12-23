@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::client::GarminClient;
 use crate::config::CredentialStore;
-use crate::db::models::SyncTaskType;
+use crate::db::models::{SyncPipeline, SyncTaskType};
 use crate::error::Result;
 use crate::storage::{default_storage_path, Storage, SyncDb};
 use crate::sync::progress::SyncMode;
@@ -123,14 +123,6 @@ pub async fn status(profile: Option<String>, storage_path: Option<String>) -> Re
     let performance_files = count_partition_files(&storage_path, "performance_metrics");
     let track_files = count_partition_files(&storage_path, "track_points");
 
-    // Get task status counts
-    let (pending_count, in_progress_count, completed_count, failed_count) =
-        if let Some(pid) = profile_id {
-            sync_db.count_tasks_by_status(pid)?
-        } else {
-            (0, 0, 0, 0)
-        };
-
     println!("Storage: {}", storage_path.display());
     println!("Profile: {}", profile_name);
     if let Some(note) = profile_note {
@@ -143,14 +135,22 @@ pub async fn status(profile: Option<String>, storage_path: Option<String>) -> Re
     println!("  Performance partitions: {:>4}", performance_files);
     println!("  Track point partitions: {:>4}", track_files);
     println!();
-    if profile_id.is_some() {
-        println!("Sync tasks:");
-        println!("  Pending:     {:>4}", pending_count);
-        println!("  In progress: {:>4}", in_progress_count);
-        println!("  Failed:      {:>4}", failed_count);
-        println!("  Completed:   {:>4}", completed_count);
-    }
     if let Some(pid) = profile_id {
+        let (pending, in_progress_count, completed, failed) = sync_db.count_tasks_by_status(pid)?;
+        println!("Sync tasks (all modes):");
+        println!("  Pending:     {pending:>4}");
+        println!("  In progress: {in_progress_count:>4}");
+        println!("  Failed:      {failed:>4}");
+        println!("  Completed:   {completed:>4} (retained history)");
+        for (mode, pipeline) in [
+            ("Latest", SyncPipeline::Frontier),
+            ("Backfill", SyncPipeline::Backfill),
+        ] {
+            let summary = sync_db.queue_summary(pid, pipeline)?;
+            if summary.outstanding() > 0 {
+                println!("\n{mode}:\n{summary}");
+            }
+        }
         if in_progress_count > 0 {
             let active_tasks = sync_db.list_in_progress_tasks(pid)?;
             println!();

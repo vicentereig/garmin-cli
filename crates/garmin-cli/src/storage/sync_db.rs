@@ -25,6 +25,87 @@ pub struct ActiveSyncTask {
     pub in_progress_at: Option<DateTime<Utc>>,
 }
 
+/// One snapshot for a profile and pipeline. Completed rows are retained history,
+/// since the queue has neither run IDs nor permanent completion records.
+#[derive(Default)]
+pub(crate) struct QueueSummary {
+    pub ready: u32,
+    pub in_progress: u32,
+    delayed: u32,
+    completed: u32,
+    pub by_type: (u32, u32, u32, u32),
+    pub activity_end: Option<NaiveDate>,
+    pub health_end: Option<NaiveDate>,
+    range: Option<(NaiveDate, NaiveDate)>,
+    next_recovery: Option<String>,
+    next_retry: Option<String>,
+}
+
+fn record_earliest(earliest: &mut Option<String>, at: String) {
+    if earliest.as_ref().is_none_or(|current| at < *current) {
+        *earliest = Some(at);
+    }
+}
+
+impl QueueSummary {
+    fn record_task(&mut self, task: SyncTaskType) -> Option<(NaiveDate, NaiveDate)> {
+        let (activities, gpx, health, performance) = &mut self.by_type;
+        match task {
+            SyncTaskType::Activities {
+                min_date, max_date, ..
+            } => {
+                *activities += 1;
+                self.activity_end = self.activity_end.max(max_date);
+                min_date.zip(max_date)
+            }
+            SyncTaskType::DownloadGpx { activity_date, .. } => {
+                *gpx += 1;
+                let date = activity_date?.parse().ok()?;
+                Some((date, date))
+            }
+            SyncTaskType::DailyHealth { date } => {
+                *health += 1;
+                self.health_end = self.health_end.max(Some(date));
+                Some((date, date))
+            }
+            SyncTaskType::Performance { date } => {
+                *performance += 1;
+                Some((date, date))
+            }
+            SyncTaskType::Weight { from, to } => Some((from, to)),
+            SyncTaskType::ActivityDetail { .. } | SyncTaskType::GenerateEmbeddings { .. } => None,
+        }
+    }
+
+    pub fn outstanding(&self) -> u32 {
+        self.ready + self.in_progress + self.delayed
+    }
+}
+
+impl std::fmt::Display for QueueSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Ready: {}, In progress: {}, Delayed retries: {}, Completed (retained history): {}",
+            self.ready, self.in_progress, self.delayed, self.completed
+        )?;
+        if let Some(at) = &self.next_recovery {
+            write!(f, "\nNext claim recovery if still unfinished: {at} UTC (claims expire after {} minutes)",
+                IN_PROGRESS_RECOVERY_AFTER_SECS / 60)?;
+        }
+        if let Some(at) = &self.next_retry {
+            write!(f, "\nNext retry: {at} UTC")?;
+        }
+        if self.outstanding() > 0 {
+            match self.range {
+                Some((from, to)) => write!(f, "\nOutstanding task range: {from} -> {to}")?,
+                None => write!(f, "\nOutstanding task range: unknown")?,
+            }
+        }
+        Ok(())
+    }
+}
+
 /// SQLite database for sync state and task queue
 pub struct SyncDb {
     conn: Connection,
@@ -699,6 +780,14 @@ impl SyncDb {
 
     /// Recover in-progress tasks (after crash)
     pub fn recover_in_progress_tasks(&self) -> Result<u32> {
+        self.recover_claims(None, None)
+    }
+
+    pub(crate) fn recover_claims(
+        &self,
+        profile_id: Option<i32>,
+        pipeline: Option<SyncPipeline>,
+    ) -> Result<u32> {
         let count = self
             .conn
             .execute(
@@ -706,15 +795,114 @@ impl SyncDb {
                  SET status = 'pending',
                      in_progress_at = NULL
                  WHERE status = 'in_progress'
+                   AND (?1 IS NULL OR profile_id = ?1)
+                   AND (?2 IS NULL OR pipeline = ?2)
                    AND (
                        in_progress_at IS NULL
-                       OR in_progress_at <= datetime('now', '-' || ? || ' seconds')
+                       OR in_progress_at <= datetime('now', '-' || ?3 || ' seconds')
                    )",
-                params![IN_PROGRESS_RECOVERY_AFTER_SECS],
+                params![
+                    profile_id,
+                    pipeline.map(pipeline_name),
+                    IN_PROGRESS_RECOVERY_AFTER_SECS
+                ],
             )
             .map_err(|e| GarminError::Database(format!("Failed to recover tasks: {}", e)))?;
 
         Ok(count as u32)
+    }
+
+    /// Classify tasks using the same clock and eligibility rules as claim_next_task.
+    pub(crate) fn queue_summary(
+        &self,
+        profile_id: i32,
+        pipeline: SyncPipeline,
+    ) -> Result<QueueSummary> {
+        let inspect_error = |e| GarminError::Database(format!("Failed to inspect sync tasks: {e}"));
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT status, task_data,
+                        datetime(in_progress_at, '+' || ?3 || ' seconds'),
+                        CASE WHEN next_retry_at > datetime('now') THEN next_retry_at END
+                 FROM sync_tasks
+                 WHERE profile_id = ?1 AND pipeline = ?2",
+            )
+            .map_err(inspect_error)?;
+        let mut rows = stmt
+            .query(params![
+                profile_id,
+                pipeline_name(pipeline),
+                IN_PROGRESS_RECOVERY_AFTER_SECS
+            ])
+            .map_err(inspect_error)?;
+        let mut summary = QueueSummary::default();
+        let mut unknown_range = false;
+        while let Some(row) = rows.next().map_err(inspect_error)? {
+            let status: String = row.get(0).map_err(inspect_error)?;
+            match status.as_str() {
+                "completed" => {
+                    summary.completed += 1;
+                    continue;
+                }
+                "in_progress" => {
+                    summary.in_progress += 1;
+                    if let Some(at) = row.get::<_, Option<String>>(2).map_err(inspect_error)? {
+                        record_earliest(&mut summary.next_recovery, at);
+                    }
+                }
+                "pending" | "failed" => {
+                    if let Some(at) = row.get::<_, Option<String>>(3).map_err(inspect_error)? {
+                        summary.delayed += 1;
+                        record_earliest(&mut summary.next_retry, at);
+                    } else {
+                        summary.ready += 1;
+                    }
+                }
+                _ => {
+                    return Err(GarminError::Database(format!(
+                        "Unknown sync task status: {status}"
+                    )))
+                }
+            }
+
+            let data: String = row.get(1).map_err(inspect_error)?;
+            let bounds = summary.record_task(serde_json::from_str(&data)?);
+            match bounds {
+                Some((from, to)) if from <= to => {
+                    let (first, last) = summary.range.get_or_insert((from, to));
+                    *first = (*first).min(from);
+                    *last = (*last).max(to);
+                }
+                _ => unknown_range = true,
+            }
+        }
+        // A partial range could hide unbounded pages or undated GPX downloads.
+        if unknown_range {
+            summary.range = None;
+        }
+        Ok(summary)
+    }
+
+    /// Keep the last queue check and all checkpoint writes in the same transaction.
+    pub(crate) fn finish_if_drained(
+        &self,
+        profile_id: i32,
+        pipeline: SyncPipeline,
+        checkpoint: impl FnOnce() -> Result<()>,
+    ) -> Result<QueueSummary> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|e| GarminError::Database(format!("Failed to begin sync checkpoint: {e}")))?;
+        let summary = self.queue_summary(profile_id, pipeline)?;
+        if summary.outstanding() == 0 {
+            checkpoint()?;
+        }
+        tx.commit()
+            .map_err(|e| GarminError::Database(format!("Failed to commit sync checkpoint: {e}")))?;
+        Ok(summary)
     }
 
     /// Count pending tasks
