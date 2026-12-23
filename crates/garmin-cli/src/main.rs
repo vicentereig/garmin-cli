@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 use garmin_cli::cli::commands;
 use garmin_cli::client::{resolve_domain, GLOBAL_DOMAIN};
@@ -49,6 +51,11 @@ enum Commands {
     Sync {
         #[command(subcommand)]
         command: SyncCommands,
+    },
+    /// Workout commands
+    Workouts {
+        #[command(subcommand)]
+        command: WorkoutCommands,
     },
 }
 
@@ -382,6 +389,70 @@ enum SyncCommands {
     },
 }
 
+#[derive(Subcommand)]
+enum WorkoutCommands {
+    /// List workouts
+    List {
+        /// Number of workouts to show
+        #[arg(short, long, default_value = "50")]
+        limit: u32,
+        /// Starting offset
+        #[arg(short, long, default_value = "0")]
+        start: u32,
+    },
+    /// Get workout details
+    Get {
+        /// Workout ID
+        id: u64,
+    },
+    /// List workout type enumerations (step/condition/target/sport types)
+    Types,
+    /// Create a workout from compact step notation
+    Create {
+        /// Workout name (1-32 characters)
+        #[arg(short, long, required_unless_present = "file")]
+        name: Option<String>,
+        /// Compact step notation, e.g. "wu 10m @z2; 3x(int 4m @z4, rec 3m @z3); cd 10m @z1"
+        #[arg(long, conflicts_with = "file", required_unless_present = "file")]
+        steps: Option<String>,
+        /// Raw WorkoutCreate JSON file (escape hatch; --name/--description override its fields)
+        #[arg(long, value_name = "JSON")]
+        file: Option<PathBuf>,
+        /// Workout description
+        #[arg(short, long)]
+        description: Option<String>,
+        /// Schedule the created workout to this date
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        schedule: Option<String>,
+        /// Print the Garmin JSON payload and exit without making any network call
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Schedule a workout to a calendar date
+    Schedule {
+        /// Workout ID
+        id: u64,
+        /// Date (YYYY-MM-DD)
+        date: String,
+    },
+    /// Delete a workout
+    Delete {
+        /// Workout ID
+        id: u64,
+        /// Skip the confirmation prompt
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Download workout as a FIT file
+    Download {
+        /// Workout ID
+        id: u64,
+        /// Output file path
+        #[arg(short, long)]
+        output: Option<String>,
+    },
+}
+
 #[tokio::main]
 async fn main() -> garmin_cli::Result<()> {
     let cli = Cli::parse();
@@ -389,7 +460,17 @@ async fn main() -> garmin_cli::Result<()> {
     // Resolve the Garmin region before dispatching. SsoClient and
     // GarminClient read GARMIN_DOMAIN when they are constructed, so the
     // selected region must be exported here.
-    let domain = resolve_effective_domain(cli.domain.as_deref(), cli.profile.as_deref())?;
+    // A workout preview never needs to open the user's credential store.
+    let domain = if matches!(
+        &cli.command,
+        Commands::Workouts {
+            command: WorkoutCommands::Create { dry_run: true, .. }
+        }
+    ) {
+        resolve_domain(cli.domain.as_deref().unwrap_or(GLOBAL_DOMAIN))?
+    } else {
+        resolve_effective_domain(cli.domain.as_deref(), cli.profile.as_deref())?
+    };
     std::env::set_var("GARMIN_DOMAIN", &domain);
 
     let result = match cli.command {
@@ -534,6 +615,41 @@ async fn main() -> garmin_cli::Result<()> {
             SyncCommands::Reset { storage } => commands::sync_reset(storage).await,
             SyncCommands::Clear { storage } => commands::sync_clear(storage).await,
         },
+        Commands::Workouts { command } => match command {
+            WorkoutCommands::List { limit, start } => {
+                commands::list_workouts(limit, start, cli.profile).await
+            }
+            WorkoutCommands::Get { id } => commands::get_workout(id, cli.profile).await,
+            WorkoutCommands::Types => commands::workout_types(cli.profile).await,
+            WorkoutCommands::Create {
+                name,
+                steps,
+                file,
+                description,
+                schedule,
+                dry_run,
+            } => {
+                commands::create_workout(
+                    name,
+                    steps,
+                    file,
+                    description,
+                    schedule,
+                    dry_run,
+                    cli.profile,
+                )
+                .await
+            }
+            WorkoutCommands::Schedule { id, date } => {
+                commands::schedule_workout(id, date, cli.profile).await
+            }
+            WorkoutCommands::Delete { id, yes } => {
+                commands::delete_workout(id, yes, cli.profile).await
+            }
+            WorkoutCommands::Download { id, output } => {
+                commands::download_workout(id, output, cli.profile).await
+            }
+        },
     };
 
     if let Err(e) = result {
@@ -610,5 +726,61 @@ mod tests {
     fn accepts_storage_alias_for_sync() {
         assert!(Cli::try_parse_from(["garmin", "sync", "status", "--storage", "/tmp"]).is_ok());
         assert!(Cli::try_parse_from(["garmin", "sync", "status", "--db", "/tmp"]).is_ok());
+    }
+
+    #[test]
+    fn workouts_create_accepts_name_and_steps() {
+        assert!(Cli::try_parse_from([
+            "garmin",
+            "workouts",
+            "create",
+            "--name",
+            "Tempo",
+            "--steps",
+            "wu 10m @z2; cd 10m @z1",
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn workouts_create_rejects_steps_and_file_together() {
+        assert!(Cli::try_parse_from([
+            "garmin",
+            "workouts",
+            "create",
+            "--name",
+            "Tempo",
+            "--steps",
+            "wu 10m",
+            "--file",
+            "workout.json",
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn workouts_create_rejects_neither_steps_nor_file() {
+        assert!(Cli::try_parse_from(["garmin", "workouts", "create", "--name", "Tempo"]).is_err());
+    }
+
+    #[test]
+    fn workouts_create_file_without_name_is_ok() {
+        assert!(
+            Cli::try_parse_from(["garmin", "workouts", "create", "--file", "workout.json",])
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn workouts_schedule_parse() {
+        assert!(
+            Cli::try_parse_from(["garmin", "workouts", "schedule", "123", "2026-10-02"]).is_ok()
+        );
+    }
+
+    #[test]
+    fn workouts_delete_parse() {
+        assert!(Cli::try_parse_from(["garmin", "workouts", "delete", "123"]).is_ok());
+        assert!(Cli::try_parse_from(["garmin", "workouts", "delete", "123", "--yes"]).is_ok());
     }
 }
