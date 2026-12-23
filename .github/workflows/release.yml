@@ -55,21 +55,26 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Build
         run: |
-          cargo build --release --locked --target ${{ matrix.target }}
+          cargo build --release --locked --bin garmin --target ${{ matrix.target }}
       - name: Package
         run: |
           BINARY="garmin-darwin-${{ matrix.arch }}"
           mkdir -p dist
           cp target/${{ matrix.target }}/release/garmin "dist/${BINARY}"
           chmod +x "dist/${BINARY}"
-          tar -C dist -czf "dist/${BINARY}.tar.gz" "${BINARY}"
-          rm "dist/${BINARY}"
+          # Keep the platform filename first for existing single-file extractors.
+          ln "dist/${BINARY}" dist/garmin
+          ln -s garmin dist/garmin-cli
+          tar -C dist -czf "dist/${BINARY}.tar.gz" "${BINARY}" garmin garmin-cli
+          rm "dist/${BINARY}" dist/garmin dist/garmin-cli
           (cd dist && shasum -a 256 "${BINARY}.tar.gz" > "${BINARY}.tar.gz.sha256")
       - name: Smoke test (arm64 only)
         if: matrix.arch == 'arm64'
         run: |
           tar -xzf dist/garmin-darwin-arm64.tar.gz -C dist
           ./dist/garmin-darwin-arm64 --help >/dev/null
+          ./dist/garmin --version | grep -Fx "garmin ${TAG#v}"
+          ./dist/garmin-cli --version | grep -Fx "garmin ${TAG#v}"
       - uses: actions/upload-artifact@v7
         with:
           name: macos-${{ matrix.arch }}
@@ -94,20 +99,25 @@ jobs:
           ref: ${{ env.RELEASE_REF }}
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --locked --bin garmin
       - name: Package
         run: |
           mkdir -p dist
           BINARY="garmin-linux-${{ matrix.arch }}"
           cp target/release/garmin "dist/${BINARY}"
           chmod +x "dist/${BINARY}"
-          tar -C dist -czf "dist/${BINARY}.tar.gz" "${BINARY}"
-          rm "dist/${BINARY}"
+          # Keep the platform filename first for existing single-file extractors.
+          ln "dist/${BINARY}" dist/garmin
+          ln -s garmin dist/garmin-cli
+          tar -C dist -czf "dist/${BINARY}.tar.gz" "${BINARY}" garmin garmin-cli
+          rm "dist/${BINARY}" dist/garmin dist/garmin-cli
           (cd dist && sha256sum "${BINARY}.tar.gz" > "${BINARY}.tar.gz.sha256")
       - name: Check packaged CLI
         run: |
           tar -xzf dist/garmin-linux-${{ matrix.arch }}.tar.gz -C dist
           ./dist/garmin-linux-${{ matrix.arch }} workouts --help >/dev/null
+          ./dist/garmin --version | grep -Fx "garmin ${TAG#v}"
+          ./dist/garmin-cli --version | grep -Fx "garmin ${TAG#v}"
       - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.arch }}
@@ -239,23 +249,13 @@ jobs:
             end
 
             def install
-              if OS.mac?
-                if Hardware::CPU.intel?
-                  bin.install "garmin-darwin-amd64" => "garmin"
-                else
-                  bin.install "garmin-darwin-arm64" => "garmin"
-                end
-              elsif OS.linux?
-                if Hardware::CPU.intel?
-                  bin.install "garmin-linux-amd64" => "garmin"
-                else
-                  bin.install "garmin-linux-arm64" => "garmin"
-                end
-              end
+              bin.install "garmin"
+              bin.install_symlink "garmin" => "garmin-cli"
             end
 
             test do
-              assert_match "garmin", shell_output("#{bin}/garmin --help")
+              assert_match version.to_s, shell_output("#{bin}/garmin --version")
+              assert_equal shell_output("#{bin}/garmin --version"), shell_output("#{bin}/garmin-cli --version")
             end
           end
           EOF

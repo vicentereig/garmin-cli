@@ -118,3 +118,24 @@ fn workout_delete_defaults_to_abort() {
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("Aborted."));
 }
+
+#[test]
+fn both_command_names_preview_the_same_workout() {
+    let args = [
+        "create",
+        "--dry-run",
+        "--name",
+        "Easy",
+        "--steps",
+        "wu 20m @z2",
+    ];
+    let primary = workouts(&args);
+    let fallback = Command::new(env!("CARGO_BIN_EXE_garmin-cli"))
+        .env_clear()
+        .arg("workouts")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(primary.status.success(), "{primary:?}");
+    assert_eq!(primary, fallback);
+}

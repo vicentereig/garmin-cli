@@ -6,6 +6,8 @@ Use `garmin` to read Garmin Connect health data, export activities, build runnin
 
 ## Installation
 
+Homebrew, Cargo and release archives include both `garmin` and `garmin-cli`. Use `garmin` for new commands. Existing scripts can keep using `garmin-cli`.
+
 ### Homebrew (macOS/Linux)
 
 ```bash

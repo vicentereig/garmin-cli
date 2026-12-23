@@ -1,5 +1,6 @@
 [package]
 name = "garmin-cli"
+default-run = "garmin"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -10,6 +11,10 @@ description = "CLI for Garmin Connect API - activities, health metrics, and more
 [[bin]]
 name = "garmin"
 path = "src/main.rs"
+
+[[bin]]
+name = "garmin-cli"
+path = "src/bin/garmin-cli.rs"
 
 [dependencies]
 # CLI
