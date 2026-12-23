@@ -1,6 +1,8 @@
 # garmin-cli
 
-Garmin Connect CLI built with Rust.
+Use `garmin` to read Garmin Connect health data, export activities, build running workouts and sync your history to local Parquet files.
+
+[Health](#health-commands) · [Activities](#activity-commands) · [Workouts](#workout-commands) · [Sync](#sync-commands) · [Agent skill](#agent-skill)
 
 ## Installation
 
@@ -10,12 +12,7 @@ Garmin Connect CLI built with Rust.
 brew install vicentereig/tap/garmin
 ```
 
-Or tap first, then install:
-
-```bash
-brew tap vicentereig/tap
-brew install garmin
-```
+Upgrade an existing installation with `brew upgrade vicentereig/tap/garmin`.
 
 ### Cargo
 
@@ -27,36 +24,19 @@ cargo install garmin-cli
 
 Pre-built binaries for macOS and Linux (amd64/arm64) are available on the [releases page](https://github.com/vicentereig/garmin-cli/releases).
 
-## Region Selection (China / International)
+## Sign in
 
-Garmin mainland China and Garmin International use separate account systems and
-different domains. The CLI supports both:
+Run `garmin auth login` in your terminal and follow the prompts. Check the session with `garmin auth status` or end it with `garmin auth logout`.
 
-```bash
-# Mainland China account (garmin.cn)
-garmin --domain cn auth login
+Garmin International and Garmin China use separate accounts. The default is `garmin.com`. For mainland China, run `garmin --domain cn auth login`. The CLI remembers the region for each profile.
 
-# International account (garmin.com, default)
-garmin --domain com auth login
-```
+You can override the region with `--domain` or `GARMIN_DOMAIN`. International accepts `com`, `global`, `international` and `garmin.com`. Mainland China accepts `cn`, `china` and `garmin.cn`.
 
-`--domain` accepts `com`/`global`/`international`/`garmin.com` and
-`cn`/`china`/`garmin.cn`, or set `GARMIN_DOMAIN=cn` in your environment. The
-selected region is saved with the credentials and reused for token refreshes,
-so later commands don't need `--domain` again. International remains the
-default, so existing setups keep working unchanged.
-
-## Authentication
+For multiple accounts, use the same profile when signing in and reading data. You can also set `GARMIN_PROFILE`.
 
 ```bash
-# Login (opens browser for SSO)
-garmin auth login
-
-# Check status
-garmin auth status
-
-# Logout
-garmin auth logout
+garmin --profile work auth login
+garmin --profile work health summary
 ```
 
 ## Health Commands
@@ -120,7 +100,7 @@ garmin health fitness-age
 
 # Performance metrics
 garmin health lactate-threshold --days 90
-garmin health race-predictions
+garmin health race-predictions --date 2025-12-13
 garmin health endurance-score --days 30
 garmin health hill-score --days 30
 garmin health personal-records
@@ -150,7 +130,7 @@ garmin activities get 21247810009
 
 # Read or edit activity notes
 garmin activities note get 21247810009
-garmin activities note set 21247810009 "Felt controlled; left calf slightly tight."
+garmin activities note set 21247810009 "Felt controlled. Left calf slightly tight."
 garmin activities note clear 21247810009
 
 # Download activity (Garmin FIT archive, GPX, TCX)
@@ -160,6 +140,45 @@ garmin activities download 21247810009 --type gpx --output activity.gpx
 # Upload activity
 garmin activities upload activity.fit
 ```
+
+## Workout Commands
+
+Preview a running workout offline before saving it. The preview prints the JSON that Garmin Connect will receive.
+
+```bash
+garmin workouts create --name Intervals --dry-run \
+  --steps "wu 10m @z2; 3x(int 4m @z4, rec 3m @z3); cd 10m @z1"
+```
+
+Remove `--dry-run` to save the workout. Add `--schedule YYYY-MM-DD` to put it on your calendar. If scheduling fails after creation, use the returned ID with `garmin workouts schedule ID YYYY-MM-DD` to avoid a duplicate.
+
+### Running steps
+
+Separate steps with semicolons or commas. Each step needs a kind and an end condition. A target and a note are optional.
+
+| Part | Accepted notation |
+| --- | --- |
+| Kind | `wu` (warmup), `int` (interval), `rec` (recovery), `cd` (cooldown), `rest`, `other` |
+| End | Lap button (`lap`), time (`90s`, `10m`, `1h30m`, `4:00`, `1:05:00`) or distance (`400mt`, `0.4km`, `1.5mi`) |
+| Target | Heart rate zones `@z1` through `@z5`, a pace such as `@4:30/km` or a range such as `@7:00-7:20/mi` |
+| Note | Text in square brackets, such as `[Relax shoulders]` |
+| Repeat | `3x(int 400mt, rec 90s)` repeats the group three times. Use 1–99 repetitions without nesting. |
+
+Use `m` for minutes and `mt` for meters. A timed step can last from one second to six hours. A distance step can cover up to 100 km. A single pace target allows five seconds either side of the stated pace.
+
+### Saved workouts
+
+Use `garmin workouts list` to find an ID. Replace `ID` below with the workout you want.
+
+| Command | Result |
+| --- | --- |
+| `garmin workouts get ID` | Print workout details as JSON |
+| `garmin workouts types` | Show Garmin’s step, target, condition and sport types |
+| `garmin workouts download ID --output tempo.fit` | Save a FIT file |
+| `garmin workouts create --file workout.json` | Create a workout from a [WorkoutCreate payload](docs/garmin-workout-api.openapi.yaml) |
+| `garmin workouts delete ID` | Ask for confirmation before deleting the workout |
+
+The CLI cannot edit, clone or unschedule a saved workout.
 
 ## Device Commands
 
@@ -186,7 +205,7 @@ garmin profile settings
 
 ## Sync Commands
 
-Sync your Garmin data to local Parquet files for offline analysis. Sync runs use line-oriented terminal progress and a final summary.
+Sync writes Garmin data to local Parquet files. To resume an interrupted run, use the same profile, storage directory and mode. Check `garmin sync status` before restarting. If work remains blocked, the command exits with an error. A claim can remain active for 30 minutes. Rerun the same command after the recovery time shown. Clearing the queue discards saved work.
 
 ```bash
 # Sync recent data (latest mode)
@@ -207,7 +226,7 @@ garmin sync run --health
 # Sync only performance metrics
 garmin sync run --performance
 
-# Dry run (preview what will be synced)
+# Plan the local queue without fetching the queued records
 garmin sync run --dry-run
 
 # Check sync status
@@ -220,43 +239,23 @@ garmin sync reset
 garmin sync clear
 ```
 
-### Storage Architecture
+### Local storage
 
-Data is stored in time-partitioned Parquet files for efficient querying:
+The default directory is `~/.local/share/garmin` on Linux and `~/Library/Application Support/garmin` on macOS. Set `--storage PATH` on sync commands to use a different directory.
 
-```
-~/.local/share/garmin/           # Linux
-~/Library/Application Support/garmin/  # macOS
-├── sync.db                      # SQLite: sync state + task queue
-├── profiles.parquet             # User profiles
-├── activities/
-│   ├── 2024-W48.parquet        # Weekly partitions
-│   └── ...
-├── track_points/
-│   ├── 2024-12-01.parquet      # Daily partitions (GPS data)
-│   └── ...
-├── daily_health/
-│   ├── 2024-12.parquet         # Monthly partitions
-│   └── ...
-└── performance_metrics/
-    ├── 2024-12.parquet         # Monthly partitions
-    └── ...
-```
+| File | Contents | Partition |
+| --- | --- | --- |
+| `sync.db` | SQLite queue and sync state | Single file |
+| `activities/*.parquet` | Activity summaries | Week |
+| `track_points/*.parquet` | GPS points and available heart rate, cadence, power and speed readings | Day |
+| `daily_health/*.parquet` | Sleep, stress, HRV and other daily metrics | Month |
+| `performance_metrics/*.parquet` | Training status, readiness, VO₂ max and race predictions | Month |
 
-### Parallel Sync Pipeline
-
-The sync uses a producer/consumer architecture with 4 concurrent workers:
-
-- **4 Producers**: Fetch data from Garmin API (rate-limited)
-- **Bounded channel**: Backpressure with 100-item buffer
-- **4 Consumers**: Write to Parquet with partition-level locks
-- **Crash recovery**: SQLite task queue persists progress
-
-Different partitions can be written in parallel; writes to the same partition are serialized to prevent data loss.
+Four workers fetch data and four write it. A buffer holds up to 100 items. Each process serializes writes to the same partition. Avoid running two syncs against the same directory.
 
 ### Querying with DuckDB
 
-Query your synced Parquet files directly using DuckDB:
+Use DuckDB to query the files without connecting to Garmin.
 
 ```bash
 # Install DuckDB CLI
@@ -264,9 +263,8 @@ brew install duckdb  # macOS
 # or download from https://duckdb.org
 
 # Set your data path
-# macOS: ~/Library/Application Support/garmin
-# Linux: ~/.local/share/garmin
-export GARMIN_DATA=~/Library/Application\ Support/garmin
+# Linux users can set GARMIN_DATA="$HOME/.local/share/garmin" instead
+export GARMIN_DATA="$HOME/Library/Application Support/garmin"
 
 # Query activities from all partitions
 duckdb -c "SELECT * FROM '$GARMIN_DATA/activities/*.parquet' ORDER BY start_time_local DESC LIMIT 10"
@@ -278,17 +276,8 @@ duckdb -c "SELECT * FROM '$GARMIN_DATA/daily_health/2025-01.parquet' ORDER BY da
 duckdb -c "SELECT date, steps, resting_hr, sleep_seconds/3600.0 as sleep_hours FROM '$GARMIN_DATA/daily_health/*.parquet' WHERE date >= '2025-01-01' ORDER BY date"
 ```
 
-### Parquet Schema
+To compare training status, readiness and VO₂ max over time, run this query in DuckDB.
 
-The sync creates several Parquet datasets:
-
-- `activities/*.parquet` - Activity summaries (runs, rides, etc.) - weekly partitions
-- `track_points/*.parquet` - GPS track points plus GPX sensor streams (HR, cadence, power, speed when present) - daily partitions
-- `daily_health/*.parquet` - Daily health metrics (sleep, stress, HRV, etc.) - monthly partitions
-- `performance_metrics/*.parquet` - Training data (readiness, VO2 max, race predictions) - monthly partitions
-- `profiles.parquet` - User profile data
-
-Example query for training load trends:
 ```sql
 -- macOS path shown; use ~/.local/share/garmin on Linux
 SELECT date, training_status, training_readiness, vo2max
@@ -297,16 +286,9 @@ WHERE date >= '2025-12-01'
 ORDER BY date DESC;
 ```
 
-## Multiple Profiles
+## Agent skill
 
-```bash
-# Use a specific profile
-garmin --profile work auth login
-garmin --profile work health summary
-
-# Or via environment variable
-GARMIN_PROFILE=work garmin health summary
-```
+Copy [skills/garmin-cli](skills/garmin-cli) into your agent’s skills directory, or point the agent at [SKILL.md](skills/garmin-cli/SKILL.md). The skill uses the installed `garmin` command and works without a vendor-specific plugin. Sign in through your own terminal. Keep credentials and MFA codes out of chat.
 
 ## Example Output
 
@@ -374,6 +356,13 @@ TODAY'S PREDICTION
    Based on last night (50m restorative, 22%):
    Expected stress: HIGH (35-45 avg expected)
 ```
+
+## Community contributions
+
+- [Andoni A. (@andoniaf)](https://github.com/andoniaf/garmin-cli/tree/5a88b88) built the workout commands, running notation and scheduling support. The [original skill](https://github.com/andoniaf/garmin-cli/tree/836cc97/plugins/garmin-cli) informed the portable agent instructions.
+- [Han Xu (@hxu)](https://github.com/hxu/garmin-cli/commit/5e19bdcf2231c4c0fa4b243d129b24060fbe940c) corrected activity and GPX task counts and reported [the backfill restart issue](https://github.com/vicentereig/garmin-cli/issues/18).
+- [@grunt3714-lgtm](https://github.com/grunt3714-lgtm/garmin-cli/commit/ae95ce81abb09674bcda9813888699a3510235dc) fixed historical race predictions and training status. The [OpenClaw skill](https://github.com/grunt3714-lgtm/garmin-cli/tree/5611c10/integrations/openclaw) also informed the health instructions.
+- [@leovct](https://github.com/vicentereig/garmin-cli/pull/29) updated Arrow and Parquet to version 58.
 
 ## License
 
