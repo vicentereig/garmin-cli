@@ -1,9 +1,10 @@
 //! Health commands for garmin-cli
 
-use crate::client::GarminClient;
+use crate::client::{GarminClient, OAuth2Token};
 use crate::config::CredentialStore;
-use crate::error::Result;
+use crate::error::{GarminError, Result};
 use chrono::{Duration, Local};
+use serde_json::Value;
 
 use super::auth::refresh_token;
 
@@ -660,6 +661,56 @@ pub async fn training_readiness(date: Option<String>, profile: Option<String>) -
     Ok(())
 }
 
+fn matches_calendar_date(entry: &Value, date: &str) -> bool {
+    entry.get("calendarDate").and_then(Value::as_str) == Some(date)
+}
+
+async fn get_optional_health_data(
+    client: &GarminClient,
+    token: &OAuth2Token,
+    path: &str,
+) -> Result<Option<Value>> {
+    match client.get_optional_json(token, path).await {
+        Err(GarminError::NotFound(_)) => Ok(None),
+        result => result,
+    }
+}
+
+async fn get_training_status(
+    client: &GarminClient,
+    token: &OAuth2Token,
+    date: &str,
+) -> Result<Option<Value>> {
+    let path = format!(
+        "/metrics-service/metrics/trainingstatus/aggregated/{}",
+        date
+    );
+    get_optional_health_data(client, token, &path).await
+}
+
+fn training_status_entry<'a>(data: &'a Value, date: &str) -> Option<&'a Value> {
+    data.pointer("/mostRecentTrainingStatus/latestTrainingStatusData")
+        .and_then(Value::as_object)
+        .and_then(|devices| {
+            devices
+                .values()
+                .find(|entry| matches_calendar_date(entry, date))
+        })
+        .or_else(|| {
+            data.get("trainingStatusHistory")
+                .and_then(Value::as_array)?
+                .iter()
+                .find(|entry| matches_calendar_date(entry, date))
+        })
+}
+
+fn training_load_balance_entry<'a>(data: &'a Value, date: &str) -> Option<&'a Value> {
+    data.pointer("/mostRecentTrainingLoadBalance/metricsTrainingLoadBalanceDTOMap")
+        .and_then(Value::as_object)?
+        .values()
+        .find(|entry| matches_calendar_date(entry, date))
+}
+
 /// Get training status
 pub async fn training_status(date: Option<String>, profile: Option<String>) -> Result<()> {
     let store = CredentialStore::new(profile)?;
@@ -668,23 +719,14 @@ pub async fn training_status(date: Option<String>, profile: Option<String>) -> R
     let date = resolve_date(date)?;
     let client = GarminClient::new();
 
-    let path = format!(
-        "/metrics-service/metrics/trainingstatus/aggregated/{}",
-        date
-    );
-
-    let data: serde_json::Value = client.get_json(&oauth2, &path).await?;
+    let data = get_training_status(&client, &oauth2, &date)
+        .await?
+        .unwrap_or(Value::Null);
 
     println!("Training Status for {}", date);
     println!("{}", "-".repeat(40));
 
-    // Extract training status from nested structure
-    if let Some(status_data) = data
-        .get("mostRecentTrainingStatus")
-        .and_then(|s| s.get("latestTrainingStatusData"))
-        .and_then(|d| d.as_object())
-        .and_then(|m| m.values().next())
-    {
+    if let Some(status_data) = training_status_entry(&data, &date) {
         // Training status phrase
         if let Some(phrase) = status_data
             .get("trainingStatusFeedbackPhrase")
@@ -719,15 +761,11 @@ pub async fn training_status(date: Option<String>, profile: Option<String>) -> R
                 println!("Load Ratio:      {:.2} ({})", ratio, status);
             }
         }
+    } else {
+        println!("Training status not available");
     }
 
-    // Extract load balance (focus) from nested structure
-    if let Some(balance_data) = data
-        .get("mostRecentTrainingLoadBalance")
-        .and_then(|b| b.get("metricsTrainingLoadBalanceDTOMap"))
-        .and_then(|m| m.as_object())
-        .and_then(|m| m.values().next())
-    {
+    if let Some(balance_data) = training_load_balance_entry(&data, &date) {
         println!();
         println!("Load Focus");
         println!("{}", "-".repeat(30));
@@ -799,6 +837,12 @@ pub async fn training_status(date: Option<String>, profile: Option<String>) -> R
     if let Some(vo2) = data
         .get("mostRecentVO2Max")
         .and_then(|v| v.get("generic"))
+        .filter(|entry| {
+            entry
+                .get("calendarDate")
+                .and_then(Value::as_str)
+                .is_some_and(|measured| measured <= date.as_str())
+        })
         .and_then(|g| g.get("vo2MaxValue"))
         .and_then(|v| v.as_f64())
     {
@@ -824,34 +868,20 @@ pub async fn training_status_range(days: u32, profile: Option<String>) -> Result
     println!("{}", "-".repeat(54));
 
     for i in 0..days {
-        let date = today - Duration::days(i as i64);
-        let path = format!(
-            "/metrics-service/metrics/trainingstatus/aggregated/{}",
-            date
-        );
-
-        match client.get_json::<serde_json::Value>(&oauth2, &path).await {
+        let date = (today - Duration::days(i as i64)).to_string();
+        match get_training_status(&client, &oauth2, &date).await {
             Ok(data) => {
-                // Extract status phrase
-                let status = data
-                    .get("mostRecentTrainingStatus")
-                    .and_then(|s| s.get("latestTrainingStatusData"))
-                    .and_then(|d| d.as_object())
-                    .and_then(|m| m.values().next())
+                let entry = data
+                    .as_ref()
+                    .and_then(|data| training_status_entry(data, &date));
+
+                let status = entry
                     .and_then(|entry| entry.get("trainingStatusFeedbackPhrase"))
                     .and_then(|v| v.as_str())
-                    .map(|s| {
-                        // Extract just the key part (e.g., "PRODUCTIVE" from "PRODUCTIVE_2")
-                        s.split('_').next().unwrap_or(s).to_lowercase()
-                    })
+                    .map(|s| s.split('_').next().unwrap_or(s).to_lowercase())
                     .unwrap_or_else(|| "-".to_string());
 
-                // Extract load data
-                let (acute, chronic, ratio) = data
-                    .get("mostRecentTrainingStatus")
-                    .and_then(|s| s.get("latestTrainingStatusData"))
-                    .and_then(|d| d.as_object())
-                    .and_then(|m| m.values().next())
+                let (acute, chronic, ratio) = entry
                     .and_then(|entry| entry.get("acuteTrainingLoadDTO"))
                     .map(|load| {
                         let a = load
@@ -1250,6 +1280,46 @@ pub async fn lactate_threshold(days: Option<u32>, profile: Option<String>) -> Re
     Ok(())
 }
 
+async fn get_race_predictions(
+    client: &GarminClient,
+    token: &OAuth2Token,
+    display_name: &str,
+    date: &str,
+) -> Result<Vec<(&'static str, f64, f64)>> {
+    let path = format!(
+        "/metrics-service/metrics/racepredictions/daily/{}?fromCalendarDate={}&toCalendarDate={}",
+        display_name, date, date
+    );
+    let Some(data) = get_optional_health_data(client, token, &path).await? else {
+        return Ok(Vec::new());
+    };
+    let entries = data
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(std::slice::from_ref(&data));
+    let Some(entry) = entries
+        .iter()
+        .find(|entry| matches_calendar_date(entry, date))
+    else {
+        return Ok(Vec::new());
+    };
+
+    let races = [
+        ("time5K", "5K", 5.0),
+        ("time10K", "10K", 10.0),
+        ("timeHalfMarathon", "Half Marathon", 21.0975),
+        ("timeMarathon", "Marathon", 42.195),
+    ];
+
+    Ok(races
+        .into_iter()
+        .filter_map(|(field, label, distance_km)| {
+            let time = entry.get(field)?.as_f64()?;
+            Some((label, time, time / distance_km))
+        })
+        .collect())
+}
+
 /// Get race predictions
 pub async fn race_predictions(date: Option<String>, profile: Option<String>) -> Result<()> {
     let store = CredentialStore::new(profile)?;
@@ -1259,33 +1329,26 @@ pub async fn race_predictions(date: Option<String>, profile: Option<String>) -> 
     let client = GarminClient::new();
     let display_name = get_display_name(&client, &oauth2).await?;
 
-    let path = format!(
-        "/metrics-service/metrics/racepredictions/latest/{}",
-        display_name
-    );
-
-    let data: serde_json::Value = client.get_json(&oauth2, &path).await?;
+    let predictions = get_race_predictions(&client, &oauth2, &display_name, &date).await?;
 
     println!("Race Predictions for {}", date);
     println!("{}", "-".repeat(50));
+
+    if predictions.is_empty() {
+        println!("Race predictions not available");
+        return Ok(());
+    }
+
     println!("{:<16} {:>12} {:>14}", "Race", "Time", "Pace");
     println!("{}", "-".repeat(50));
 
-    // API returns flat structure: time5K, time10K, timeHalfMarathon, timeMarathon
-    let races = [
-        ("time5K", "5K", 5.0),
-        ("time10K", "10K", 10.0),
-        ("timeHalfMarathon", "Half Marathon", 21.0975),
-        ("timeMarathon", "Marathon", 42.195),
-    ];
-
-    for (field, label, distance_km) in races {
-        if let Some(time) = data.get(field).and_then(|v| v.as_f64()) {
-            let formatted = format_race_time(time);
-            let pace_sec = time / distance_km;
-            let pace = format_pace(pace_sec);
-            println!("{:<16} {:>12} {:>14}", label, formatted, pace);
-        }
+    for (label, time, pace) in predictions {
+        println!(
+            "{:<16} {:>12} {:>14}",
+            label,
+            format_race_time(time),
+            format_pace(pace)
+        );
     }
 
     Ok(())
@@ -1750,21 +1813,8 @@ pub async fn performance_summary(date: Option<String>, profile: Option<String>) 
     }
 
     // Training Status
-    let status_path = format!(
-        "/metrics-service/metrics/trainingstatus/aggregated/{}",
-        date
-    );
-    if let Ok(data) = client
-        .get_json::<serde_json::Value>(&oauth2, &status_path)
-        .await
-    {
-        // Extract from nested structure
-        if let Some(status_data) = data
-            .get("mostRecentTrainingStatus")
-            .and_then(|s| s.get("latestTrainingStatusData"))
-            .and_then(|d| d.as_object())
-            .and_then(|m| m.values().next())
-        {
+    if let Ok(Some(data)) = get_training_status(&client, &oauth2, &date).await {
+        if let Some(status_data) = training_status_entry(&data, &date) {
             if let Some(phrase) = status_data
                 .get("trainingStatusFeedbackPhrase")
                 .and_then(|v| v.as_str())
@@ -1797,13 +1847,7 @@ pub async fn performance_summary(date: Option<String>, profile: Option<String>) 
             }
         }
 
-        // Load Focus
-        if let Some(balance_data) = data
-            .get("mostRecentTrainingLoadBalance")
-            .and_then(|b| b.get("metricsTrainingLoadBalanceDTOMap"))
-            .and_then(|m| m.as_object())
-            .and_then(|m| m.values().next())
-        {
+        if let Some(balance_data) = training_load_balance_entry(&data, &date) {
             if let Some(focus) = balance_data
                 .get("trainingBalanceFeedbackPhrase")
                 .and_then(|v| v.as_str())
@@ -1938,33 +1982,19 @@ pub async fn performance_summary(date: Option<String>, profile: Option<String>) 
     println!("Race Predictions");
     println!("{}", "-".repeat(30));
 
-    let race_path = format!(
-        "/metrics-service/metrics/racepredictions/latest/{}",
-        display_name
-    );
-    match client
-        .get_json::<serde_json::Value>(&oauth2, &race_path)
+    let predictions = get_race_predictions(&client, &oauth2, &display_name, &date)
         .await
-    {
-        Ok(data) => {
-            let races = [
-                ("time5K", "5K", 5.0),
-                ("time10K", "10K", 10.0),
-                ("timeHalfMarathon", "Half Marathon", 21.0975),
-                ("timeMarathon", "Marathon", 42.195),
-            ];
-            for (field, label, distance_km) in races {
-                if let Some(time) = data.get(field).and_then(|v| v.as_f64()) {
-                    let formatted = format_race_time(time);
-                    let pace_sec = time / distance_km;
-                    let pace = format_pace(pace_sec);
-                    println!("  {:<16}  {:>10}  ({})", label, formatted, pace);
-                }
-            }
-        }
-        Err(_) => {
-            println!("  (Race predictions not available)");
-        }
+        .unwrap_or_default();
+    if predictions.is_empty() {
+        println!("  (Race predictions not available)");
+    }
+    for (label, time, pace) in predictions {
+        println!(
+            "  {:<16}  {:>10}  ({})",
+            label,
+            format_race_time(time),
+            format_pace(pace)
+        );
     }
 
     // Personal Records summary
@@ -2311,4 +2341,166 @@ pub async fn insights(days: u32, profile: Option<String>) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod health_dates {
+    use super::*;
+    use serde_json::json;
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const DATE: &str = "2025-12-10";
+    const RACE_PATH: &str = "/metrics-service/metrics/racepredictions/daily/TestUser";
+    const STATUS_PATH: &str = "/metrics-service/metrics/trainingstatus/aggregated/2025-12-10";
+
+    fn token() -> OAuth2Token {
+        serde_json::from_value(json!({
+            "scope": "test",
+            "jti": "test",
+            "token_type": "Bearer",
+            "access_token": "test-token",
+            "refresh_token": "test-refresh-token",
+            "expires_in": 3600,
+            "expires_at": 2000000000,
+            "refresh_token_expires_in": 86400,
+            "refresh_token_expires_at": 2000000000
+        }))
+        .unwrap()
+    }
+
+    fn race_response(response: ResponseTemplate) -> Mock {
+        Mock::given(method("GET"))
+            .and(path(RACE_PATH))
+            .and(query_param("fromCalendarDate", DATE))
+            .and(query_param("toCalendarDate", DATE))
+            .and(header("Authorization", "Bearer test-token"))
+            .respond_with(response)
+            .expect(1)
+    }
+
+    #[tokio::test]
+    async fn race_predictions_use_the_requested_day() {
+        let server = MockServer::start().await;
+        let client = GarminClient::new_with_base_url(&server.uri());
+        let recorded: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/race_predictions.json"
+        ))
+        .unwrap();
+
+        for body in [
+            json!([
+                {"calendarDate": "2025-12-11", "time5K": 900},
+                recorded.clone()
+            ]),
+            recorded,
+        ] {
+            let _mock = race_response(ResponseTemplate::new(200).set_body_json(body))
+                .mount_as_scoped(&server)
+                .await;
+
+            let predictions = get_race_predictions(&client, &token(), "TestUser", DATE)
+                .await
+                .unwrap();
+            assert_eq!(predictions.len(), 4);
+            assert_eq!(predictions[0], ("5K", 1245.0, 249.0));
+        }
+    }
+
+    #[tokio::test]
+    async fn race_predictions_handle_missing_days_and_empty_responses() {
+        let server = MockServer::start().await;
+        let client = GarminClient::new_with_base_url(&server.uri());
+
+        for response in [
+            ResponseTemplate::new(200)
+                .set_body_json(json!([{"calendarDate": "2025-12-11", "time5K": 900}])),
+            ResponseTemplate::new(200).set_body_json(json!([])),
+            ResponseTemplate::new(204),
+            ResponseTemplate::new(404),
+        ] {
+            let _mock = race_response(response).mount_as_scoped(&server).await;
+            assert!(get_race_predictions(&client, &token(), "TestUser", DATE)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn training_status_selects_matching_devices_or_history() {
+        let server = MockServer::start().await;
+        let client = GarminClient::new_with_base_url(&server.uri());
+        let wrong_day = json!({
+            "calendarDate": "2025-12-11",
+            "trainingStatusFeedbackPhrase": "UNPRODUCTIVE_4",
+            "acuteTrainingLoadDTO": {"dailyTrainingLoadAcute": 999}
+        });
+        let requested_day = json!({
+            "calendarDate": DATE,
+            "trainingStatusFeedbackPhrase": "PRODUCTIVE_2",
+            "acuteTrainingLoadDTO": {"dailyTrainingLoadAcute": 268}
+        });
+
+        for body in [
+            json!({
+                "mostRecentTrainingStatus": {
+                    "latestTrainingStatusData": {"1": wrong_day, "2": requested_day}
+                }
+            }),
+            json!({
+                "mostRecentTrainingStatus": {
+                    "latestTrainingStatusData": {"1": wrong_day}
+                },
+                "trainingStatusHistory": [wrong_day, requested_day],
+                "mostRecentTrainingLoadBalance": {
+                    "metricsTrainingLoadBalanceDTOMap": {"1": wrong_day}
+                }
+            }),
+        ] {
+            let _mock = Mock::given(method("GET"))
+                .and(path(STATUS_PATH))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+
+            let data = get_training_status(&client, &token(), DATE)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(training_status_entry(&data, DATE), Some(&requested_day));
+            assert!(training_load_balance_entry(&data, DATE).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn training_status_handles_missing_days_and_empty_responses() {
+        let server = MockServer::start().await;
+        let client = GarminClient::new_with_base_url(&server.uri());
+
+        for response in [
+            ResponseTemplate::new(200).set_body_json(json!({
+                "mostRecentTrainingStatus": {
+                    "latestTrainingStatusData": {"1": {"calendarDate": "2025-12-11"}}
+                },
+                "trainingStatusHistory": []
+            })),
+            ResponseTemplate::new(200),
+            ResponseTemplate::new(204),
+        ] {
+            let _mock = Mock::given(method("GET"))
+                .and(path(STATUS_PATH))
+                .respond_with(response)
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+
+            let data = get_training_status(&client, &token(), DATE).await.unwrap();
+            assert!(data
+                .as_ref()
+                .and_then(|data| training_status_entry(data, DATE))
+                .is_none());
+        }
+    }
 }
