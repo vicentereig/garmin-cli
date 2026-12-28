@@ -67,6 +67,11 @@ geo.workspace = true
 wkt.workspace = true
 xml-rs.workspace = true
 
+# Read-only watch inventory and private backups
+libloading = "0.8"
+fitparser = "0.12"
+sha2 = "0.10"
+
 # Concurrency
 dashmap.workspace = true
 

@@ -593,3 +593,17 @@ impl Calendar {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn restricted_template(workout: &Value) -> bool {
+    restricted(workout)
+}
+
+pub(crate) async fn protection_items(
+    base: String,
+    authorization: String,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<Vec<Value>> {
+    let entries = Calendar::new(base, authorization)?.list(from, to).await?;
+    Ok(entries.into_iter().map(|entry| entry.item).collect())
+}

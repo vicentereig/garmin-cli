@@ -100,7 +100,15 @@ pub async fn run(command: DeliveryCommands, profile: Option<String>) -> Result<(
         DeliveryCommands::Pending { json, .. } => target.pending(json).await,
         DeliveryCommands::Send {
             ids, dry_run, json, ..
-        } => target.send(&ids, dry_run, json).await,
+        } => {
+            // The USB qualification backend only operates on this model.
+            let _transfer = if !dry_run && target.registration["partNumber"] == "006-B4024-00" {
+                crate::watch::guard_send(device)?
+            } else {
+                None
+            };
+            target.send(&ids, dry_run, json).await
+        }
         DeliveryCommands::Cancel {
             message_id,
             yes,
@@ -325,4 +333,15 @@ async fn registration(client: &GarminClient, token: &OAuth2Token, device: u64) -
         )));
     }
     Ok(selected)
+}
+
+mod protection;
+pub(crate) use protection::{protect, Protection};
+
+pub(crate) async fn watch_account(profile: Option<String>, device: u64) -> Result<(u64, String)> {
+    let store = CredentialStore::new(profile)?;
+    let (domain, _, token) = devices::session(&store).await?;
+    let base = format!("https://connectapi.{domain}");
+    let target = Target::load(domain.clone(), base, token, device, |_| Ok(())).await?;
+    Ok((target.account, domain))
 }

@@ -53,6 +53,12 @@ enum Commands {
         #[command(subcommand)]
         command: SyncCommands,
     },
+    /// Inspect and back up watch workouts and preview recovery over USB
+    #[command(after_help = "See docs/watch-workouts.md for USB setup, backups and recovery.")]
+    Watch {
+        #[command(subcommand)]
+        command: crate::watch::WatchCommands,
+    },
     /// Workout commands
     #[command(
         after_help = "See docs/workout-delivery.md for the queue, calendar and sync checks."
@@ -465,6 +471,13 @@ enum WorkoutCommands {
 pub async fn run() -> crate::Result<()> {
     let cli = Cli::parse();
 
+    // Offline and USB-only commands never need Connect credentials.
+    if let Commands::Watch { command } = &cli.command {
+        if !command.needs_connect() {
+            return report(command.run(None).await);
+        }
+    }
+
     // Resolve the Garmin region before dispatching. SsoClient and
     // GarminClient read GARMIN_DOMAIN when they are constructed, so the
     // selected region must be exported here.
@@ -623,6 +636,7 @@ pub async fn run() -> crate::Result<()> {
             SyncCommands::Reset { storage } => commands::sync_reset(storage).await,
             SyncCommands::Clear { storage } => commands::sync_clear(storage).await,
         },
+        Commands::Watch { command } => command.run(cli.profile).await,
         Commands::Workouts { command } => match command {
             WorkoutCommands::Delivery(command) => {
                 commands::delivery::run(command, cli.profile).await

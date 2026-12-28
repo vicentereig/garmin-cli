@@ -4,6 +4,8 @@ Use `workouts send` to queue a workout for the next Garmin sync without picking 
 
 **Requires Garmin CLI 2.4.0 or later.** Check `garmin --version` and `garmin workouts --help` for `send`. Both `garmin` and `garmin-cli` use the same syntax.
 
+To see which files are already on a connected watch, follow the [USB inspection and backup guide](watch-workouts.md) for version 2.5.0 or later. An empty delivery queue does not confirm installation.
+
 A live test with one disposable running workout on garmin.com confirmed preview, queueing, pending discovery, cancellation, scheduling and unscheduling. We verified that the saved workout remained after unscheduling, then removed the test workout. A second disposable workout reached a Forerunner 955 Solar after a normal phone sync. Its installed FIT matched the Connect download byte for byte. The [unofficial API reference](garmin-workout-api.openapi.yaml) describes the contracts the CLI expects.
 
 | State | Where to check | What changes it |

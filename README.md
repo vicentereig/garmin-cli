@@ -148,6 +148,7 @@ garmin activities upload activity.fit
 Wireless delivery and calendar management require Garmin CLI 2.4.0 or later. Check your version with `garmin --version`.
 
 - [Send workouts, check pending transfers and manage calendar dates](docs/workout-delivery.md). Preview a send with `--dry-run`. A queued workout still needs a normal Garmin sync.
+- [Inspect a watch, compare selected FIT files and verify private backups](docs/watch-workouts.md). Garmin CLI 2.5 adds experimental read-only USB access, local keep lists and single-workout previews. To free space, remove the local copy on your watch after checking the saved version.
 
 **Keep the Connect original.** `garmin workouts delete` removes your saved template from Connect and leaves the watch copy in place.
 
