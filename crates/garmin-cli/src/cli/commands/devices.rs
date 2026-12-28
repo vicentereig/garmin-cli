@@ -2,25 +2,98 @@
 
 use std::collections::HashMap;
 
-use crate::client::GarminClient;
+use serde_json::Value;
+
+use crate::client::{current_domain, resolve_domain, GarminClient, OAuth1Token, OAuth2Token};
 use crate::config::CredentialStore;
 use crate::db::models::Activity;
-use crate::error::Result;
+use crate::error::{GarminError, Result};
 use crate::storage::default_storage_path;
 use crate::storage::ParquetStore;
 
 use super::auth::refresh_token;
 
+pub(super) const REGISTRATIONS: &str = "/device-service/deviceregistration/devices";
+
+// The registration endpoint calls the queue target deviceId. Do not substitute
+// a serial number, deviceTypePk, or device ID from an activity.
+pub(super) fn id(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| {
+            let digits = value.as_str()?;
+            digits
+                .bytes()
+                .all(|c| c.is_ascii_digit())
+                .then(|| digits.parse().ok())?
+        })
+        .filter(|&n| n != 0)
+}
+
+pub(super) fn check_domain(selected: &str, issued: &str) -> Result<()> {
+    if selected != resolve_domain(issued)? {
+        return Err(GarminError::config("The selected domain does not match the saved profile. Select the matching profile or log in for this region."));
+    }
+    Ok(())
+}
+
+pub(super) async fn session(store: &CredentialStore) -> Result<(String, OAuth1Token, OAuth2Token)> {
+    let domain = current_domain();
+    let (oauth1, token) = refresh_token(store).await?;
+    check_domain(&domain, &oauth1.domain)?;
+    Ok((domain, oauth1, token))
+}
+
+// Sport keys and registration flags follow gccli's CanReceive mapping.
+const SPORT_FLAGS: &[(&str, &str)] = &[
+    ("running", "runningWorkoutCapable"),
+    ("cycling", "cyclingWorkoutCapable"),
+    ("other", "customWorkoutCapable"),
+    ("swimming", "swimWorkoutCapable"),
+    ("strength_training", "strengthWorkoutCapable"),
+    ("cardio_training", "cardioWorkoutCapable"),
+    ("yoga", "yogaWorkoutCapable"),
+    ("pilates", "pilatesWorkoutCapable"),
+    ("mobility", "mobilityWorkoutCapable"),
+    ("hiit", "hiitWorkoutCapable"),
+    ("multi_sport", "multisportWorkoutCapable"),
+    ("rucking", "ruckingWorkoutsCapable"),
+    ("walking", "walkWorkoutCapable"),
+];
+
+pub(super) fn supports(device: &Value, sport: &str) -> bool {
+    SPORT_FLAGS
+        .iter()
+        .any(|&(key, flag)| key == sport && device[flag] == true)
+}
+
+pub(super) fn supports_fit(device: &Value) -> bool {
+    device["workoutCapable"] == true
+        && (device["workoutFileType"].is_null() || device["workoutFileType"] == "FIT")
+}
+
+fn capabilities(device: &Value) -> String {
+    let sports = SPORT_FLAGS
+        .iter()
+        .filter_map(|&(sport, _)| supports(device, sport).then_some(sport))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let flag = |key: &str| match device[key].as_bool() {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    };
+    format!("workoutCapable={}  FIT={}  enhancedWorkoutStepCapable={}  swimWorkout2Capable={}  sports={}",
+        flag("workoutCapable"), if supports_fit(device) { "yes" } else { "unsupported" },
+        flag("enhancedWorkoutStepCapable"), flag("swimWorkout2Capable"),
+        if sports.is_empty() { "none confirmed" } else { &sports })
+}
+
 /// List registered devices
 pub async fn list(profile: Option<String>) -> Result<()> {
-    let store = CredentialStore::new(profile)?;
-    let (_, oauth2) = refresh_token(&store).await?;
-
-    let client = GarminClient::new();
-
-    let path = "/device-service/deviceregistration/devices";
-
-    let devices: Vec<serde_json::Value> = client.get_json(&oauth2, path).await?;
+    let (domain, _, oauth2) = session(&CredentialStore::new(profile)?).await?;
+    let client = GarminClient::new_with_base_url(&format!("https://connectapi.{domain}"));
+    let devices: Vec<Value> = client.get_json(&oauth2, REGISTRATIONS).await?;
 
     if devices.is_empty() {
         println!("No devices found.");
@@ -28,10 +101,10 @@ pub async fn list(profile: Option<String>) -> Result<()> {
     }
 
     println!(
-        "{:<20} {:<25} {:<15} {:<12}",
-        "Device", "Model", "Software", "Last Sync"
+        "{:<20} {:<20} {:<25} {:<15} {:<12}",
+        "Device ID (--device)", "Device", "Model", "Software", "Last Sync"
     );
-    println!("{}", "-".repeat(75));
+    println!("{}", "-".repeat(96));
 
     for device in &devices {
         let name = device
@@ -57,12 +130,16 @@ pub async fn list(profile: Option<String>) -> Result<()> {
             .unwrap_or("-");
 
         println!(
-            "{:<20} {:<25} {:<15} {:<12}",
+            "{:<20} {:<20} {:<25} {:<15} {:<12}",
+            id(&device["deviceId"])
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".into()),
             truncate(name, 19),
             truncate(model, 24),
             truncate(software, 14),
             last_sync
         );
+        println!("  {}", capabilities(device));
     }
 
     println!("\nTotal: {} device(s)", devices.len());
@@ -90,10 +167,15 @@ pub async fn get(device_id: &str, profile: Option<String>) -> Result<()> {
 }
 
 fn truncate(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
+    if s.chars().count() <= max_len {
         s.to_string()
     } else {
-        format!("{}...", &s[..max_len.saturating_sub(3)])
+        format!(
+            "{}...",
+            s.chars()
+                .take(max_len.saturating_sub(3))
+                .collect::<String>()
+        )
     }
 }
 

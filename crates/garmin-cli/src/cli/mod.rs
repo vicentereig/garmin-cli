@@ -54,6 +54,9 @@ enum Commands {
         command: SyncCommands,
     },
     /// Workout commands
+    #[command(
+        after_help = "See docs/workout-delivery.md for the queue, calendar and sync checks."
+    )]
     Workouts {
         #[command(subcommand)]
         command: WorkoutCommands,
@@ -392,6 +395,10 @@ enum SyncCommands {
 
 #[derive(Subcommand)]
 enum WorkoutCommands {
+    #[command(flatten)]
+    Delivery(commands::delivery::DeliveryCommands),
+    #[command(flatten)]
+    Calendar(commands::calendar::CalendarCommands),
     /// List workouts
     List {
         /// Number of workouts to show
@@ -436,7 +443,7 @@ enum WorkoutCommands {
         /// Date (YYYY-MM-DD)
         date: String,
     },
-    /// Delete a workout
+    /// Delete a saved workout from Garmin Connect. The watch copy remains.
     Delete {
         /// Workout ID
         id: u64,
@@ -617,6 +624,12 @@ pub async fn run() -> crate::Result<()> {
             SyncCommands::Clear { storage } => commands::sync_clear(storage).await,
         },
         Commands::Workouts { command } => match command {
+            WorkoutCommands::Delivery(command) => {
+                commands::delivery::run(command, cli.profile).await
+            }
+            WorkoutCommands::Calendar(command) => {
+                commands::calendar::run(command, cli.profile).await
+            }
             WorkoutCommands::List { limit, start } => {
                 commands::list_workouts(limit, start, cli.profile).await
             }
@@ -653,6 +666,10 @@ pub async fn run() -> crate::Result<()> {
         },
     };
 
+    report(result)
+}
+
+fn report(result: crate::Result<()>) -> crate::Result<()> {
     if let Err(e) = result {
         eprintln!("Error: {}", crate::error::format_user_error(&e));
         std::process::exit(1);

@@ -32,3 +32,11 @@ If creation times out, check `garmin workouts list` and `garmin workouts get ID`
 ## Resume a sync
 
 Check `garmin sync status` with the original storage path. Verify the displayed profile before using the results. The command can fall back to the last synced account. Resume with the same profile, storage and mode, including `--backfill` for historical work. If tasks are blocked, report the reason and retry time. Avoid concurrent runs against the same directory. Clearing the queue can discard saved work.
+
+## Deliver workouts
+
+Check help first. Version 2.3.1 lacks the following commands. See [wireless delivery](../../docs/workout-delivery.md) in the repository.
+
+- Read `devices list` for Connect registration IDs and sport support. Verify account and region. Preview approved selections with `workouts send --device DEVICE_ID WORKOUT_ID --dry-run`. Removing the flag queues immediately. Require a clear request before sending, cancelling or unscheduling.
+- `workouts pending --device DEVICE_ID` reports pending messages. An empty queue does not prove delivery. Never automatically retry uncertain writes. Cancellation takes a message ID. `workouts scheduled --from YYYY-MM-DD --to YYYY-MM-DD` shows occurrences. Unscheduling takes a schedule ID.
+- Never run `workouts delete` for a watch cleanup request. It deletes the Connect template. Completed activities are separate.

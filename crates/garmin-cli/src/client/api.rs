@@ -103,6 +103,15 @@ impl GarminClient {
         }
     }
 
+    /// Reuse the caller's redirect and retry policy for mutation preflights.
+    pub(crate) fn with_transport(base_url: String, client: Client) -> Self {
+        Self {
+            client,
+            base_url,
+            logger: None,
+        }
+    }
+
     /// Build the full URL for a given path
     fn build_url(&self, path: &str) -> String {
         format!("{}{}", self.base_url, path)

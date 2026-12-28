@@ -145,6 +145,12 @@ garmin activities upload activity.fit
 
 ## Workout Commands
 
+Wireless delivery and calendar management require Garmin CLI 2.4.0 or later. Check your version with `garmin --version`.
+
+- [Send workouts, check pending transfers and manage calendar dates](docs/workout-delivery.md). Preview a send with `--dry-run`. A queued workout still needs a normal Garmin sync.
+
+**Keep the Connect original.** `garmin workouts delete` removes your saved template from Connect and leaves the watch copy in place.
+
 Preview a running workout offline before saving it. The preview prints the JSON that Garmin Connect will receive.
 
 ```bash
@@ -178,9 +184,9 @@ Use `garmin workouts list` to find an ID. Replace `ID` below with the workout yo
 | `garmin workouts types` | Show Garmin’s step, target, condition and sport types |
 | `garmin workouts download ID --output tempo.fit` | Save a FIT file |
 | `garmin workouts create --file workout.json` | Create a workout from a [WorkoutCreate payload](docs/garmin-workout-api.openapi.yaml) |
-| `garmin workouts delete ID` | Ask for confirmation before deleting the workout |
+| `garmin workouts delete ID` | Ask before deleting the Connect template |
 
-The CLI cannot edit, clone or unschedule a saved workout.
+The CLI cannot edit or clone a saved workout. `workouts unschedule` targets one editable calendar occurrence.
 
 ## Device Commands
 

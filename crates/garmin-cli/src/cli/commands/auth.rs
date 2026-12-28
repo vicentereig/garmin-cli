@@ -126,7 +126,7 @@ pub async fn refresh_token(store: &CredentialStore) -> Result<(OAuth1Token, OAut
         return Ok((oauth1, oauth2));
     }
 
-    println!("Refreshing access token...");
+    eprintln!("Refreshing access token...");
     let sso_client = SsoClient::with_domain(oauth1.domain.clone())?;
     let new_oauth2 = sso_client.refresh_oauth2(&oauth1).await?;
 

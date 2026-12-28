@@ -12,14 +12,14 @@ use crate::error::{GarminError, Result};
 use crate::models::WorkoutSummary;
 use crate::workout::{builder, notation};
 
-use super::auth::refresh_token;
+use super::devices::session;
 
 const WORKOUT_PATH: &str = "/workout-service/workout";
 
 /// List workouts.
 pub async fn list(limit: u32, start: u32, profile: Option<String>) -> Result<()> {
     let store = CredentialStore::new(profile)?;
-    let (_, oauth2) = refresh_token(&store).await?;
+    let (_, _, oauth2) = session(&store).await?;
 
     let client = GarminClient::new();
     let path = format!(
@@ -68,7 +68,7 @@ pub async fn list(limit: u32, start: u32, profile: Option<String>) -> Result<()>
 /// Get full workout details as raw JSON.
 pub async fn get(id: u64, profile: Option<String>) -> Result<()> {
     let store = CredentialStore::new(profile)?;
-    let (_, oauth2) = refresh_token(&store).await?;
+    let (_, _, oauth2) = session(&store).await?;
 
     let client = GarminClient::new();
     let path = format!("{}/{}", WORKOUT_PATH, id);
@@ -82,7 +82,7 @@ pub async fn get(id: u64, profile: Option<String>) -> Result<()> {
 /// Print the live workout type enumerations (step/condition/target/sport types).
 pub async fn types(profile: Option<String>) -> Result<()> {
     let store = CredentialStore::new(profile)?;
-    let (_, oauth2) = refresh_token(&store).await?;
+    let (_, _, oauth2) = session(&store).await?;
 
     let client = GarminClient::new();
     let value: serde_json::Value = client
@@ -122,7 +122,7 @@ pub async fn create(
     }
 
     let store = CredentialStore::new(profile)?;
-    let (_, oauth2) = refresh_token(&store).await?;
+    let (_, _, oauth2) = session(&store).await?;
     let client = GarminClient::new();
 
     submit_workout(&client, &oauth2, &body, schedule.as_deref()).await
@@ -166,7 +166,7 @@ pub async fn schedule(id: u64, date: String, profile: Option<String>) -> Result<
     validate_date(&date)?;
 
     let store = CredentialStore::new(profile)?;
-    let (_, oauth2) = refresh_token(&store).await?;
+    let (_, _, oauth2) = session(&store).await?;
     let client = GarminClient::new();
 
     schedule_and_report(&client, &oauth2, id, &date).await
@@ -194,7 +194,10 @@ async fn schedule_and_report(
 /// Delete a workout, prompting for confirmation unless `yes` is set.
 pub async fn delete(id: u64, yes: bool, profile: Option<String>) -> Result<()> {
     if !yes {
-        print!("Delete workout {}? [y/N] ", id);
+        print!(
+            "Delete saved workout {} from Garmin Connect? This leaves any watch copy in place. [y/N] ",
+            id
+        );
         io::stdout().flush()?;
         let mut input = String::new();
         io::stdin().read_line(&mut input)?;
@@ -205,12 +208,15 @@ pub async fn delete(id: u64, yes: bool, profile: Option<String>) -> Result<()> {
     }
 
     let store = CredentialStore::new(profile)?;
-    let (_, oauth2) = refresh_token(&store).await?;
+    let (_, _, oauth2) = session(&store).await?;
     let client = GarminClient::new();
 
     let path = format!("{}/{}", WORKOUT_PATH, id);
     client.delete(&oauth2, &path).await?;
-    println!("Deleted workout {}", id);
+    println!(
+        "Deleted workout {} from Garmin Connect. Any watch copy is unchanged.",
+        id
+    );
 
     Ok(())
 }
@@ -218,7 +224,7 @@ pub async fn delete(id: u64, yes: bool, profile: Option<String>) -> Result<()> {
 /// Download a workout as a FIT file.
 pub async fn download(id: u64, output: Option<String>, profile: Option<String>) -> Result<()> {
     let store = CredentialStore::new(profile)?;
-    let (_, oauth2) = refresh_token(&store).await?;
+    let (_, _, oauth2) = session(&store).await?;
     let client = GarminClient::new();
 
     let path = format!("/workout-service/workout/FIT/{}", id);

@@ -2,24 +2,25 @@ openapi: 3.1.0
 info:
   title: Garmin Connect Workout API
   description: |
-    Reverse-engineered Garmin Connect Workout Service API.
+    Unofficial Garmin Connect API. Registration, account queue and monthly
+    calendar reads succeeded in live checks, as did a send preview.
+    One disposable running workout verified queue submission, cancellation and
+    occurrence removal on garmin.com. A separate phone sync delivered a
+    byte-identical test FIT to a Forerunner 955 Solar.
+    The CLI uses the mobile API for these operations. Queue writes and
+    occurrence removal are restricted to garmin.com.
 
-    **Base URLs:**
-    - Mobile API: `https://connectapi.garmin.com`
-    - Web proxy: `https://connect.garmin.com/gc-api`
+    The mobile API uses OAuth2 bearer authentication. The web proxy uses
+    session cookies and the NK header for CSRF protection. The web app
+    supplied these headers in jQuery.ajaxSettings.
 
-    **Authentication:**
-    - Mobile: OAuth2 Bearer token via `Authorization: Bearer <token>`
-    - Web: Session cookies + `NK: NT` header (CSRF protection)
-
-    **Web app default headers** (from jQuery.ajaxSettings):
     ```
     NK: NT
     X-app-ver: 5.22.0.21b
     X-lang: en-US
     ```
 
-    **Pace values** are in m/s. To convert min/km to m/s: `speed_mps = 1000.0 / (pace_min_per_km * 60)`.
+    Convert pace in min/km to m/s with `speed_mps = 1000.0 / (pace_min_per_km * 60)`.
     In pace targets, `targetValueOne` is the faster bound (higher m/s), `targetValueTwo` is the slower bound.
   version: "1.0.0"
 
@@ -143,7 +144,7 @@ paths:
 
     delete:
       operationId: deleteWorkout
-      summary: Delete a workout
+      summary: Delete the saved Connect template and leave the watch copy in place
       parameters:
         - name: workoutId
           in: path
@@ -175,17 +176,149 @@ paths:
                 type: string
                 format: binary
 
-  /workout-service/schedule/{workoutId}:
+  /device-service/deviceregistration/devices:
+    get:
+      operationId: listRegisteredDevices
+      summary: Find registration IDs and sport capabilities for the active account
+      responses:
+        "200":
+          description: The CLI requires workoutCapable and explicit support for each sport
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    deviceId: {type: integer, format: int64, minimum: 1}
+                    workoutCapable: {type: boolean}
+                    workoutFileType: {type: [string, "null"]}
+                    runningWorkoutCapable: {type: boolean}
+                    cyclingWorkoutCapable: {type: boolean}
+                    swimWorkoutCapable: {type: boolean}
+                    swimWorkout2Capable: {type: boolean}
+                    enhancedWorkoutStepCapable: {type: boolean}
+
+  /device-service/devicemessage/messages:
+    get:
+      operationId: listDeviceMessages
+      summary: Read the account queue across devices and message types
+      description: |
+        Filter locally by registration deviceId and messageType workouts.
+        Require status new and one unambiguous workout reference from
+        metaDataId, workoutId or messageUrl, possibly nested in metaData.
+        Reject pagination, conflicting counts and grouped workout messages.
+        Absence cannot establish delivery.
+      responses:
+        "200":
+          description: numOfMessages counts all rows before filtering
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages, numOfMessages]
+                additionalProperties: false
+                properties:
+                  numOfMessages: {type: integer, minimum: 0}
+                  serviceHost: {type: [string, "null"]}
+                  messages:
+                    type: array
+                    items: {$ref: "#/components/schemas/DeviceMessage"}
     post:
-      operationId: scheduleWorkout
-      summary: Schedule a workout to a calendar date
+      operationId: queueWorkout
+      summary: Request one independently cancellable FIT transfer per POST
+      description: |
+        Send the relative FIT URL without a leading slash. For swimming on
+        devices without swimWorkout2Capable, append ?deviceId={deviceId}.
+        On ambiguous acknowledgement, check the queue once without replaying.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [deviceId, messageUrl, messageType, messageName, groupName, priority, fileType, metaDataId]
+                properties:
+                  deviceId: {type: integer, format: int64, minimum: 1}
+                  messageUrl: {type: string, format: uri-reference, description: "workout-service/workout/FIT/{workoutId} with optional device query"}
+                  messageType: {const: workouts}
+                  messageName: {type: string}
+                  groupName: {type: "null"}
+                  priority: {const: 1}
+                  fileType: {const: FIT}
+                  metaDataId: {type: integer, format: int64, description: Saved workout ID}
+      responses:
+        "200": {$ref: "#/components/responses/QueueAcknowledgement"}
+        "201": {$ref: "#/components/responses/QueueAcknowledgement"}
+        "401": {description: Authentication required}
+        "429": {description: Rate limited}
+
+  /device-service/devicemessage/message/{messageId}:
+    delete:
+      operationId: cancelWorkoutMessage
+      summary: Withdraw one pending request after rechecking account, device and message
       parameters:
-        - name: workoutId
+        - name: messageId
           in: path
           required: true
-          schema:
-            type: integer
-            format: int64
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        "200":
+          description: Require JSON true and subsequent queue absence. Watch delivery remains unknown.
+          content:
+            application/json:
+              schema: {type: boolean}
+        "401": {description: Authentication required}
+        "429": {description: Rate limited}
+
+  /calendar-service/year/{year}/month/{month}:
+    get:
+      operationId: getCalendarMonth
+      summary: Read one local calendar month including possible adjacent dates
+      parameters:
+        - name: year
+          in: path
+          required: true
+          schema: {type: integer}
+        - name: month
+          in: path
+          required: true
+          description: January is zero
+          schema: {type: integer, minimum: 0, maximum: 11}
+      responses:
+        "200":
+          description: Keep dates in their own month. Reject incomplete pages.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [calendarItems]
+                properties:
+                  calendarItems:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        itemType: {type: string}
+                        id: {type: integer, format: int64, description: Schedule ID for workout items only}
+                        workoutId: {type: [integer, "null"], format: int64}
+                        date: {type: string, format: date}
+                        sportTypeKey: {type: [string, "null"]}
+
+  /workout-service/schedule/{id}:
+    post:
+      operationId: scheduleWorkout
+      summary: Add a calendar occurrence using the saved workout ID
+      parameters:
+        - name: id
+          description: Saved workoutId
+          in: path
+          required: true
+          schema: {type: integer, format: int64}
       requestBody:
         required: true
         content:
@@ -194,28 +327,38 @@ paths:
               type: object
               required: [date]
               properties:
-                date:
-                  type: string
-                  format: date
-                  description: "Date in YYYY-MM-DD format"
+                date: {type: string, format: date}
+      responses:
+        "200": {description: Workout scheduled}
+        "204": {description: Scheduled without a response body}
+    get:
+      operationId: getWorkoutSchedule
+      summary: Check one calendar occurrence by schedule ID
+      parameters:
+        - $ref: "#/components/parameters/ScheduleId"
       responses:
         "200":
-          description: Workout scheduled
-
-  /workout-service/schedule/{scheduleId}:
+          description: Require matching owner, calendar date and workout with protected and itp both false before removal
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workoutScheduleId: {type: integer, format: int64}
+                  ownerId: {type: integer, format: int64}
+                  calendarDate: {type: string, format: date}
+                  protected: {type: boolean}
+                  itp: {type: boolean}
+                  workout: {type: object}
+        "404": {description: Occurrence absent}
     delete:
       operationId: unscheduleWorkout
-      summary: Remove a scheduled workout
+      summary: Remove one editable occurrence by schedule ID
       parameters:
-        - name: scheduleId
-          in: path
-          required: true
-          schema:
-            type: integer
-            format: int64
+        - $ref: "#/components/parameters/ScheduleId"
       responses:
         "204":
-          description: Schedule removed
+          description: Verify occurrence GET returns 404, the saved template remains and sibling dates are unchanged in the selected and adjacent months
 
   /workout-service/workout/types:
     get:
@@ -270,6 +413,23 @@ paths:
                 type: object
 
 components:
+  parameters:
+    ScheduleId:
+      name: id
+      description: Calendar occurrence ID from workoutScheduleId or the workout calendar item id
+      in: path
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+  responses:
+    QueueAcknowledgement:
+      description: Require a single new workout message matching device and workout
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items: {$ref: "#/components/schemas/DeviceMessage"}
   securitySchemes:
     bearerAuth:
       type: http
@@ -277,6 +437,18 @@ components:
       description: OAuth2 access token from Garmin SSO
 
   schemas:
+    DeviceMessage:
+      type: object
+      required: [messageId, messageType]
+      properties:
+        messageId: {type: integer, format: int64}
+        deviceId: {type: integer, format: int64}
+        messageType: {type: string}
+        messageStatus: {type: string}
+        messageName: {type: [string, "null"]}
+        messageUrl: {type: [string, "null"]}
+        metaDataId: {type: [integer, "null"], format: int64}
+        metaData: {type: [object, "null"]}
     SportType:
       type: object
       required: [sportTypeId, sportTypeKey]
